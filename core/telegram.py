@@ -113,7 +113,6 @@ async def connect_chat(chat_id, code, language):
         activate_language(language)
         await s2a(send_telegram.delay)(None, chat_id, gettext(INVALID_LINK))
         return
-    # A chat belongs to one account
     await models.User.objects.filter(telegram_chat_id=chat_id).exclude(
         pk=user.pk
     ).aupdate(telegram_chat_id=None)

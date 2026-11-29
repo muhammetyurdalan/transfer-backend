@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-29 15:03+0300\n"
+"POT-Creation-Date: 2026-11-30 00:00+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -67,7 +67,25 @@ msgstr "Neue Nachricht"
 msgid "You have a new message"
 msgstr "Sie haben eine neue Nachricht"
 
-#: core/schemas/transfer.py:480 core/schemas/transfer.py:895
+#: core/schemas/rating.py:35 core/schemas/rating.py:53
+msgid "How was your transfer?"
+msgstr "Wie war Ihr Transfer?"
+
+#: core/schemas/rating.py:42 core/schemas/rating.py:68
+msgid "Low Rating"
+msgstr "Schlechte Bewertung"
+
+#: core/schemas/rating.py:54
+#, python-format
+msgid "Rate your transfer #%(id)s, it takes a few seconds"
+msgstr "Bewerten Sie Ihren Transfer #%(id)s, es dauert nur wenige Sekunden"
+
+#: core/schemas/rating.py:69
+#, python-format
+msgid "Transfer #%(id)s received a low rating"
+msgstr "Transfer #%(id)s wurde schlecht bewertet"
+
+#: core/schemas/transfer.py:480 core/schemas/transfer.py:906
 msgid "Transfer Cancelled"
 msgstr "Transfer storniert"
 
@@ -91,16 +109,16 @@ msgstr ""
 msgid "Transfer #%(id)s was assigned to you"
 msgstr "Transfer #%(id)s wurde Ihnen zugewiesen"
 
-#: core/schemas/transfer.py:852
+#: core/schemas/transfer.py:860
 msgid "Transfer Status Updated"
 msgstr "Transferstatus aktualisiert"
 
-#: core/schemas/transfer.py:853
+#: core/schemas/transfer.py:861
 #, python-format
 msgid "Transfer #%(id)s status was updated"
 msgstr "Der Status von Transfer #%(id)s wurde aktualisiert"
 
-#: core/schemas/transfer.py:896
+#: core/schemas/transfer.py:907
 #, python-format
 msgid "Transfer #%(id)s was cancelled"
 msgstr "Transfer #%(id)s wurde storniert"
@@ -123,7 +141,11 @@ msgid ""
 "connect your account, use \"Connect Telegram\" under Settings > "
 "Notifications > Preferences on our website. For questions, please use the "
 "messaging in the app."
-msgstr "Dieser Bot sendet nur Benachrichtigungen von %(app)s und beantwortet keine Nachrichten. Um Ihr Konto zu verbinden, nutzen Sie auf unserer Website unter Einstellungen > Benachrichtigungen > Einstellungen die Schaltfläche „Telegram verbinden“. Für Fragen nutzen Sie bitte die Nachrichten in der App."
+msgstr ""
+"Dieser Bot sendet nur Benachrichtigungen von %(app)s und beantwortet keine "
+"Nachrichten. Um Ihr Konto zu verbinden, nutzen Sie auf unserer Website unter "
+"Einstellungen > Benachrichtigungen > Einstellungen die Schaltfläche "
+"„Telegram verbinden“. Für Fragen nutzen Sie bitte die Nachrichten in der App."
 
 #: core/telegram.py:40
 msgid "Open Settings"

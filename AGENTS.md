@@ -29,7 +29,7 @@ Testlerdeki traceback'ler beklenen `{"code": "ERR0xx"}` loglarıdır, sonuç sat
 
 | Rol | Ne yapar |
 |---|---|
-| `CUSTOMER` | Transfer oluşturur, araç kategorisi seçip öder, iptal eder, bahşiş verir, mesajlaşır |
+| `CUSTOMER` | Transfer oluşturur, araç kategorisi seçip öder, iptal eder, bahşiş verir, tamamlanan transferi değerlendirir, mesajlaşır |
 | `OPERATOR` | Ödenen transferlerden haberdar olur, uygun sürücüyü bulup atar, araç yönetir, iptal eder, mesajlaşır (atadığı transferde) |
 | `DRIVER` | Atandığı (`TransferDriver`) transferleri görür, durumunu `STARTED`/`COMPLETED` yapar, mesajlaşır, bahşişlerini görür, kendi adına araç ekler (`createVehicle`, `driverId` her zaman kendisi; diğer roller `driverId` vermezse `ERR030`) |
 | `ADMIN`, `STAFF` | Her şeyi görür. Araç kategorisi yönetimi ve iade (`refundTransaction`) sadece bunlarda |
@@ -57,7 +57,7 @@ psp-return PAYMENT_RETURN success ──► PAID, PAYMENT transaction, tüm OPER
    │
 availableDrivers / availableVehicles ──► assignDriver (en fazla vehicle_count, iç veya dış sürücü) ──► TransferDriver
    │                                        status değişmez (ACCEPTED kalır), iç sürücüye ve müşteriye TRANSFER_ASSIGNED
-updateTransferStatus ──► STARTED ──► COMPLETED ──► tipDriver
+updateTransferStatus ──► STARTED ──► COMPLETED ──► tipDriver, rateTransfer (§4.3.4)
    │                    (ACCEPTED ──► COMPLETED de olur: "başlat ve bitir" tek adımda) ──► /createTipLink ──► TIP_RETURN
 cancelTransfer(id, cancellationReasonId | cancellationReasonText) (PENDING/ACCEPTED, sebep zorunlu) ──► ödenmişse /refundPayment, değilse /expirePaymentLink
 her saat (celery beat) ──► pickup_time'ı geçmiş PENDING ──► EXPIRED + /expirePaymentLink
@@ -179,6 +179,18 @@ her saat (celery beat) ──► pickup_time'ı geçmiş PENDING ──► EXPIR
 - `check_transfers_expiring` misafirin `GUEST_PENDING_HOURS` (24) ödenmemiş transferini de `EXPIRED` yapar.
 - `reasons` sorgusu public (§4.3.1): token yoksa sadece aktifler, `en`.
 
+### 4.3.4 Değerlendirme (`TransferRating`, `schemas/rating.py`)
+- Transfer başına tek değerlendirme (`Transfer.rating`, OneToOne): `stars` 1–5 (DB check), opsiyonel `comment` (≤1000). `user` = müşteri.
+- `COMPLETED` olunca `Transfer.completed_at` yazılır (`updateTransferStatus`; migration `0028` eski COMPLETED'lere `end_time` yazar) ve müşteriye `request_rating`: `RATING_REQUEST` bildirimi + `rating_request` maili (`link` transfer/booking linki; şablondaki yıldızlar `?rate=N` ekler). Müşteriye o anki genel "durum güncellendi" bildirimi artık gitmez, yerine bu gider.
+- `Transfer.ratingDeadline` = `(completed_at or end_time) + RATING_DAYS` (30), COMPLETED değilse `null`.
+- **`rateTransfer(data: RateTransfer{transferId, stars, comment?})`** (CUSTOMER, GUEST): sadece kendi `COMPLETED` transferi (`ERR014`/`ERR013`), süre içinde (`ERR069`), geçersiz yıldız/uzun yorum `ERR030`. Tekrar çağrı günceller; `comment` verilmezse eski yorum kalır. Dönüş `Transfer`.
+- Puan `LOW_RATING_STARS` (2) veya altına **düşünce** (önceden düşük değilse) ADMIN/STAFF + transferin operatörüne `LOW_RATING` bildirimi + `low_rating` maili (yıldız + yorum). Düşük kaldıkça tekrar gitmez.
+- Görünürlük: değerlendirme transferi görebilen herkese; `comment` sadece ADMIN/STAFF/OPERATOR/CUSTOMER (`permissions.json`), yani sürücü sadece yıldızı görür.
+- **`transferRatings(filters?, ordering?, pagination?)`** (ADMIN, STAFF hepsi; OPERATOR operatörü olduğu transferlerinkiler, `utils.get_transfers` kapsamı) → `{ratings, count, average}` (ortalama filtrelenmiş kümeden). Filtre: `transferId`, `stars` (`exact`/`lte`/…), `createdAt`, `driverId`, `operatorId`, `hasComment`.
+- `TransferFilter.hasRating` (puan verilmiş mi), `ratingOpen` (`COMPLETED` ve süresi dolmamış; `false` tersini verir), `TransferOrder.completedAt`: müşterinin "Değerlendirmelerim" sekmesi `transfers` sorgusunu bunlarla kullanır.
+- `User.ratingAverage` / `ratingCount`: sürücünün atandığı transferlerin puan ortalaması/sayısı (sürücü değilse `null`), sadece ADMIN/STAFF/OPERATOR ve kişinin kendisi (`IsAuthorized`). Atama ekranında gösterilir.
+- Mail şablonları mikroserviste (`rating_request_*`, `low_rating_*`, `scripts/generate_mail_templates.py`), "30 gün" notu şablonda sabit.
+
 ### 4.4 Mesajlaşma (`schemas/message.py`)
 - Mesajlar `Transfer`'e bağlı. Katılımcılar: `customer`, `operator` (atamayı yapan), transferin bütün iç sürücüleri (`utils.get_driver_ids`, dış sürücülerin hesabı yok) ve **tüm aktif ADMIN/STAFF kullanıcıları** (her transferin mesajlaşmasına dahil). Alıcılar gönderen dışındaki katılımcılar (`utils.get_messaging_receiver_ids`), yani ADMIN/STAFF her mesajın bildirimini ve WebSocket olayını alır.
 - Sadece `ACCEPTED`/`STARTED` iken açık (`ERR019`). Gönderebilen roller: CUSTOMER, DRIVER, OPERATOR, ADMIN, STAFF. ADMIN/STAFF hepsini okur. Sonradan eklenen ADMIN/STAFF eski mesajların alıcısı olmaz ama hepsini okuyabilir.
@@ -200,7 +212,7 @@ her saat (celery beat) ──► pickup_time'ı geçmiş PENDING ──► EXPIR
 - **Modeller:** `NotificationChannel` (`PUSH`, `EMAIL`, `TELEGRAM`, `WHATSAPP`; `name` 4 dil, `is_active`, `order`), `NotificationEvent` (`TRANSFER_ACCEPTED`, `TRANSFER_CANCELLED`; `name`/`description` 4 dil, `is_active`, `order`, `rules`), `UserNotificationSetting` (kullanıcı × olay × kanal, `is_enabled`; sadece değiştirilen tercihler). Kayıtlar migration `0026` ile gelir, **eklenip silinmez** (kod `code`'a bağlı). State'te bildirimle ilgili alan yok.
 - **`rules`:** `{rol: {allowed, required, default}}` kanal kodları; `required ⊆ default ⊆ allowed`, `required` sadece PUSH/EMAIL (`ERR030`). `rules`'ta olmayan rol olayı hiç almaz (uygulama içi dahil).
 - **Gönderim** (`utils.notify_users(..., event=)` → `get_channels`): olay pasifse sadece uygulama içi; rol yoksa hiçbir şey; kanal `allowed`'da ve kullanılabilir olmalı (PUSH/EMAIL her zaman, diğerleri `is_active` + `.env` yapılandırılmış: Telegram `TELEGRAM_BOT_USERNAME` + `TELEGRAM_MS_URL`, WhatsApp henüz gönderici yok → hiç kullanılamaz); misafir sadece EMAIL; `required` her zaman, diğerleri tercih ya da `default`; Telegram bağlı chat ister. `event` verilmeyen çağrılar eskisi gibi (uygulama içi + push + mail). `create_notifications(push=)`. Misafir rezervasyonunun müşterisine giden mailde booking linki (`notify_users` ekler).
-- **Olaylar:** `TRANSFER_ACCEPTED` (`psp.notify_transfer_accepted`: personel/operatör ve ayrıca müşteri, "Transfer Confirmed"), `TRANSFER_CANCELLED` (`cancelTransfer` (WITHDRAWN dahil) + `transfer_cancelled` maili, iade varsa `refund_amount`; `removeTransferDriver`). İptali yapan alıcı değildir (eskisi gibi).
+- **Olaylar:** `RATING_REQUEST` (CUSTOMER, §4.3.4), `LOW_RATING` (ADMIN/STAFF/OPERATOR) migration `0028` ile; `TRANSFER_ACCEPTED` (`psp.notify_transfer_accepted`: personel/operatör ve ayrıca müşteri, "Transfer Confirmed"), `TRANSFER_CANCELLED` (`cancelTransfer` (WITHDRAWN dahil) + `transfer_cancelled` maili, iade varsa `refund_amount`; `removeTransferDriver`). İptali yapan alıcı değildir (eskisi gibi).
 - **GraphQL:** `notificationPreferences` / `updateNotificationPreference(event, channel, enabled)` (ALL; `ERR066` zorunlu, `ERR067` kullanılamaz/izinsiz/pasif olay, `ERR068` Telegram bağlı değil), `connectTelegram` (→ `t.me/<bot>?start=<kod>`, kod cache'te tek kullanımlık, `TELEGRAM_CONNECT_MINUTES`), `disconnectTelegram`. `notificationChannels`/`notificationEvents` ADMIN, STAFF; `updateNotificationChannel` (PUSH/EMAIL kapatılamaz `ERR066`) ve `updateNotificationEvent` sadece ADMIN.
 - **Telegram:** webhook `POST /telegram-webhook/` (`X-Telegram-Bot-Api-Secret-Token` = `TELEGRAM_WEBHOOK_SECRET`, `core/telegram.py`): `/start <kod>` chat'i kullanıcıya bağlar (aynı chat başka hesaptaysa oradan kalkar), geçersiz kodda uyarı mesajı. Bot sohbet etmez: kodsuz `/start` ve diğer özel mesajlara yardım cevabı (alıcının/hesabın dilinde, "Ayarları Aç" butonu `FRONTEND_URL/settings/notifications/preferences`), aynı chat'e en fazla `TELEGRAM_HELP_HOURS` (6) saatte bir (cache; cache'e ulaşılamazsa gönderilmez). Grup mesajları yok sayılır. `tasks.send_telegram` mikroservise (`/telegram/v1/sendMessage`, buton metni alıcının dilinde) gider; `BotBlocked` dönerse chat bağlantısı silinir. `User.telegram_chat_id` GraphQL'de görünmez. Webhook kaydı mikroservisteki `scripts/set_telegram_webhook.py`.
 - Testlerde Telegram ayarları `settings/test.py`'de dolu, mail ve Telegram aynı `core.tasks.post` mock'una gider (URL ile ayrılır).
@@ -215,7 +227,7 @@ her saat (celery beat) ──► pickup_time'ı geçmiş PENDING ──► EXPIR
 
 ## 5. Hata kodları
 
-`errors.txt` tek kaynak. Sıradaki kod **ERR069**.
+`errors.txt` tek kaynak. Sıradaki kod **ERR070**.
 
 | Aralık | Alan |
 |---|---|
@@ -231,6 +243,7 @@ her saat (celery beat) ──► pickup_time'ı geçmiş PENDING ──► EXPIR
 | ERR039–ERR041 | City, district (ERR039: city bulunamadı, ERR040/041: kullanımda) |
 | ERR062–ERR065 | Hesapsız rezervasyon (ERR062: e-posta personel/sürücü hesabının, giriş gerekli; ERR063: booking linki/oturumu geçersiz; ERR064: e-postanın açık misafir rezervasyonu çok; ERR065: misafir onayında kod gerekli) |
 | ERR066–ERR068 | Bildirim tercihleri (ERR066: zorunlu kanal kapatılamaz, ERR067: kanal bu olay/rol için kullanılamaz, ERR068: Telegram bağlı değil) |
+| ERR069 | Değerlendirme süresi (`RATING_DAYS`) doldu |
 | ERR050–ERR054 | İptal sebebi (ERR050: reason bulunamadı/pasif, ERR051: iptal sebebi zorunlu, ERR052: sebep bu iptale uygun değil, ERR053: kod zaten var, ERR054: sebep kullanımda) |
 
 ## 6. Proje kararları (§15)

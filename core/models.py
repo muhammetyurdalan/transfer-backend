@@ -1,4 +1,5 @@
 from datetime import timedelta
+from django.conf import settings
 from decimal import Decimal
 from django.contrib.auth.models import AbstractBaseUser
 from django.core.serializers.json import DjangoJSONEncoder
@@ -503,6 +504,10 @@ class Transfer(models.Model):
         max_length=200, blank=True,
         help_text='Free text when no predefined reason fits ("Other")'
     )
+    completed_at = models.DateTimeField(
+        blank=True, null=True,
+        help_text='When it became COMPLETED, starts the rating period'
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
@@ -532,9 +537,55 @@ class Transfer(models.Model):
     def is_guest_booking(self):
         return bool(self.access_nonce)
 
+    @property
+    def rating_deadline(self):
+        """
+        The customer can rate (and change the rating) until then, None
+        unless COMPLETED. Transfers completed before completed_at existed
+        count from end_time.
+        """
+        if self.status != enums.TransferStatus.COMPLETED:
+            return None
+        completed_at = self.completed_at or self.end_time
+        return completed_at + timedelta(days=settings.RATING_DAYS)
+
     def save(self, *args, **kwargs):
         self.end_time = self.pickup_time + timedelta(minutes=self.duration)
         return super().save(*args, **kwargs)
+
+
+class TransferRating(models.Model):
+    """
+    The customer's rating of a completed transfer (one per transfer, all its
+    drivers share it), changeable until Transfer.rating_deadline.
+    """
+    transfer = models.OneToOneField(
+        Transfer,
+        related_name='rating',
+        on_delete=models.CASCADE
+    )
+    user = models.ForeignKey(
+        User,
+        related_name='transfer_ratings',
+        on_delete=models.CASCADE,
+        help_text='The customer who rated'
+    )
+    stars = models.PositiveSmallIntegerField(help_text='1-5')
+    comment = models.TextField(max_length=1000, blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        ordering = ['-created_at', '-id']
+        constraints = [
+            models.CheckConstraint(
+                condition=models.Q(stars__gte=1, stars__lte=5),
+                name='transfer_rating_stars_range'
+            ),
+        ]
+
+    def __str__(self):
+        return f'transfer: {self.transfer_id}, stars: {self.stars}'
 
 
 class TransferDriver(models.Model):

@@ -541,6 +541,13 @@ class UpdateTransferStatus:
 
 
 @sb.input
+class RateTransfer:
+    transfer_id: sb.ID
+    stars: int = sb.field(description='1-5')
+    comment: Optional[str] = optional('up to 1000 chars, empty removes it')
+
+
+@sb.input
 class CancelTransfer:
     id: sb.ID
     cancellation_reason_id: Optional[sb.ID] = optional(

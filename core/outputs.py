@@ -1,8 +1,10 @@
 from django.db.models import (
-    Case, DateTimeField, Exists, F, IntegerField, OuterRef, Q, QuerySet, Sum,
-    Value, When
+    Avg, Case, Count, DateTimeField, Exists, F, IntegerField, OuterRef, Q,
+    QuerySet, Sum, Value, When
 )
+from django.conf import settings
 from django.db.models.expressions import OrderBy
+from datetime import timedelta
 from django.utils import timezone
 import strawberry as sb
 import strawberry_django as sbd
@@ -96,7 +98,7 @@ class UserOrder:
     models.User,
     exclude=[
         'password', 'last_login', 'psp_data', 'telegram_chat_id',
-        'notification_settings'
+        'notification_settings', 'transfer_ratings'
     ]
 )
 class User:
@@ -107,6 +109,41 @@ class User:
     name: Optional[str]
     email: Optional[str] = private()
     phone: Optional[str] = private()
+    @sbd.field(
+        extensions=[PermissionExtension(
+            permissions=[IsAuthorized()], fail_silently=True
+        )],
+        only=['role'],
+        description="Driver: average stars of the rated transfers they were "
+        "assigned to (null without ratings). ADMIN, STAFF, OPERATOR, self"
+    )
+    async def rating_average(self) -> Optional[float]:
+        average, _ = await get_driver_rating(self)
+        return average
+
+    @sbd.field(
+        extensions=[PermissionExtension(
+            permissions=[IsAuthorized()], fail_silently=True
+        )],
+        only=['role'],
+        description='Driver: number of rated transfers they were assigned to'
+    )
+    async def rating_count(self) -> Optional[int]:
+        _, count = await get_driver_rating(self)
+        return count
+
+
+async def get_driver_rating(user):
+    """(average stars, count) of the ratings of the transfers user drove."""
+    if user.role != enums.Role.DRIVER:
+        return None, None
+    if not hasattr(user, '_driver_rating'):
+        ratings = models.TransferRating.objects.filter(
+            transfer__drivers__driver_id=user.pk
+        )
+        stats = await ratings.aaggregate(average=Avg('stars'), count=Count('id'))
+        user._driver_rating = (stats['average'], stats['count'])
+    return user._driver_rating
 
 
 @sb.type
@@ -535,12 +572,30 @@ class TransferFilter:
         q = Q(**{f'{prefix}cancellation_reason_text': ''})
         return ~q if value else q
 
+    @sbd.filter_field
+    def has_rating(self, value: bool, prefix: str) -> Q:
+        """The customer has rated the transfer."""
+        return Q(**{f'{prefix}rating__isnull': not value})
+
+    @sbd.filter_field
+    def rating_open(self, value: bool, prefix: str) -> Q:
+        """COMPLETED and its ratingDeadline has not passed (still rateable)."""
+        since = timezone.now() - timedelta(days=settings.RATING_DAYS)
+        q = Q(**{f'{prefix}status': enums.TransferStatus.COMPLETED}) & (
+            Q(**{f'{prefix}completed_at__gte': since}) | Q(**{
+                f'{prefix}completed_at__isnull': True,
+                f'{prefix}end_time__gte': since
+            })
+        )
+        return q if value else ~q
+
 
 @sbd.order_type(models.Transfer)
 class TransferOrder:
     id: sb.auto
     pickup_time: sb.auto
     created_at: sb.auto
+    completed_at: sb.auto
 
     @sbd.order_field(
         description='Closeness to now. ASC: upcoming first (soonest first), '
@@ -594,6 +649,57 @@ class TransferDriver:
     is_external: bool = sbd.field(description='No user account (driverId is empty)')
 
 
+@sbd.filter_type(models.TransferRating)
+class TransferRatingFilter:
+    transfer_id: Optional[sbd.BaseFilterLookup[sb.ID]] = sb.UNSET
+    stars: Optional[sbd.ComparisonFilterLookup[int]] = sb.UNSET
+    created_at: Optional[sbd.DatetimeFilterLookup] = sb.UNSET
+
+    @sbd.filter_field
+    def driver_id(self, value: sb.ID, prefix: str) -> Q:
+        """One of the transfer's internal drivers."""
+        drivers = models.TransferDriver.objects.filter(
+            transfer_id=OuterRef(f'{prefix}transfer_id'), driver_id=value
+        )
+        return Q(Exists(drivers))
+
+    @sbd.filter_field
+    def operator_id(self, value: sb.ID, prefix: str) -> Q:
+        return Q(**{f'{prefix}transfer__operator_id': value})
+
+    @sbd.filter_field
+    def has_comment(self, value: bool, prefix: str) -> Q:
+        q = Q(**{f'{prefix}comment': ''})
+        return ~q if value else q
+
+
+@sbd.order_type(models.TransferRating)
+class TransferRatingOrder:
+    id: sb.auto
+    stars: sb.auto
+    created_at: sb.auto
+    updated_at: sb.auto
+
+
+@sbd.type(models.TransferRating, exclude=['user'])
+class TransferRating:
+    transfer_id: sb.ID
+    user_id: sb.ID
+    transfer: 'Transfer'
+    comment: Optional[str] = sbd.field(
+        description='ADMIN, STAFF, OPERATOR and the customer, null for drivers'
+    )
+
+
+@sb.type
+class TransferRatingsPaginated:
+    ratings: Optional[List[TransferRating]]
+    count: Optional[int]
+    average: Optional[float] = sb.field(
+        description='Average stars of the filtered ratings'
+    )
+
+
 @sbd.type(
     models.Transfer,
     exclude=[
@@ -628,6 +734,14 @@ class Transfer:
     cancellation_reason_id: Optional[sb.ID]
     cancellation_reason: Optional[Reason] = sbd.field(
         description="Predefined reason, description in the user's language"
+    )
+    rating: Optional[TransferRating] = sbd.field(
+        description="The customer's rating (COMPLETED transfers)"
+    )
+    rating_deadline: Optional[datetime] = sbd.field(
+        only=['status', 'completed_at', 'end_time'],
+        description='COMPLETED: the customer can rate (or change the rating) '
+        'until then (rateTransfer)'
     )
 
     @sbd.field(description='Scoped by role, like the transactions query')

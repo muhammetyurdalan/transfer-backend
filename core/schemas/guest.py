@@ -60,7 +60,6 @@ async def get_guest_customer(first_name, last_name, email, phone, language):
     if user and user.is_active:
         return user, True
     if user:
-        # A deleted account's email: reopened as a guest, old sessions end
         user.token_version += 1
         user.status = enums.VerifyStatus.PENDING
     else:
@@ -138,7 +137,6 @@ class Mutation:
             transfer.passenger_name = payer_name
         if not (transfer.passenger_phone or '').strip():
             transfer.passenger_phone = phone
-        # The transfer is checked before an account is opened for it
         await prepare_new_transfer(transfer, data)
         args = (first_name, last_name, email, phone, language)
         customer, claimed = await get_guest_customer(*args)

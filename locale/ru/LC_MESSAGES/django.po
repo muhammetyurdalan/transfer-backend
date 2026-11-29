@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-29 15:03+0300\n"
+"POT-Creation-Date: 2026-11-30 00:00+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -69,7 +69,25 @@ msgstr "Новое сообщение"
 msgid "You have a new message"
 msgstr "У вас новое сообщение"
 
-#: core/schemas/transfer.py:480 core/schemas/transfer.py:895
+#: core/schemas/rating.py:35 core/schemas/rating.py:53
+msgid "How was your transfer?"
+msgstr "Как прошёл ваш трансфер?"
+
+#: core/schemas/rating.py:42 core/schemas/rating.py:68
+msgid "Low Rating"
+msgstr "Низкая оценка"
+
+#: core/schemas/rating.py:54
+#, python-format
+msgid "Rate your transfer #%(id)s, it takes a few seconds"
+msgstr "Оцените трансфер #%(id)s, это займёт несколько секунд"
+
+#: core/schemas/rating.py:69
+#, python-format
+msgid "Transfer #%(id)s received a low rating"
+msgstr "Трансфер #%(id)s получил низкую оценку"
+
+#: core/schemas/transfer.py:480 core/schemas/transfer.py:906
 msgid "Transfer Cancelled"
 msgstr "Трансфер отменён"
 
@@ -92,16 +110,16 @@ msgstr "Трансфер №%(id)s подтверждён без оплаты и
 msgid "Transfer #%(id)s was assigned to you"
 msgstr "Вам назначен трансфер №%(id)s"
 
-#: core/schemas/transfer.py:852
+#: core/schemas/transfer.py:860
 msgid "Transfer Status Updated"
 msgstr "Статус трансфера обновлён"
 
-#: core/schemas/transfer.py:853
+#: core/schemas/transfer.py:861
 #, python-format
 msgid "Transfer #%(id)s status was updated"
 msgstr "Статус трансфера №%(id)s обновлён"
 
-#: core/schemas/transfer.py:896
+#: core/schemas/transfer.py:907
 #, python-format
 msgid "Transfer #%(id)s was cancelled"
 msgstr "Трансфер №%(id)s отменён"
@@ -122,7 +140,11 @@ msgid ""
 "connect your account, use \"Connect Telegram\" under Settings > "
 "Notifications > Preferences on our website. For questions, please use the "
 "messaging in the app."
-msgstr "Этот бот только отправляет уведомления %(app)s и не отвечает на сообщения. Чтобы подключить аккаунт, нажмите «Подключить Telegram» в разделе Настройки > Уведомления > Настройки на нашем сайте. С вопросами обращайтесь через сообщения в приложении."
+msgstr ""
+"Этот бот только отправляет уведомления %(app)s и не отвечает на сообщения. "
+"Чтобы подключить аккаунт, нажмите «Подключить Telegram» в разделе Настройки "
+"> Уведомления > Настройки на нашем сайте. С вопросами обращайтесь через "
+"сообщения в приложении."
 
 #: core/telegram.py:40
 msgid "Open Settings"
