@@ -196,6 +196,15 @@ her saat (celery beat) ──► pickup_time'ı geçmiş PENDING ──► EXPIR
 - `utils.notify_users` her alıcının dilinde bildirim üretir (`gettext_noop` metinleri). Diller: `en`, `tr`, `de`, `ru` (`enums.Language`, `settings.LANGUAGES`). Çeviriler `locale/<dil>/LC_MESSAGES/django.po`; yeni metin eklenince `makemessages -l tr -l de -l ru --ignore=venv` → çevir → `compilemessages --ignore=venv` (`.mo` dosyaları da commit'lenir).
 - Cihaz: `updateFcmToken(registrationId, type)`, `deleteFcmToken(registrationId)`. `deleteUser` cihazları siler.
 
+### 4.5.0 Bildirim tercihleri ve dış kanallar (`notification_preferences.md`)
+- **Modeller:** `NotificationChannel` (`PUSH`, `EMAIL`, `TELEGRAM`, `WHATSAPP`; `name` 4 dil, `is_active`, `order`), `NotificationEvent` (`TRANSFER_ACCEPTED`, `TRANSFER_CANCELLED`; `name`/`description` 4 dil, `is_active`, `order`, `rules`), `UserNotificationSetting` (kullanıcı × olay × kanal, `is_enabled`; sadece değiştirilen tercihler). Kayıtlar migration `0026` ile gelir, **eklenip silinmez** (kod `code`'a bağlı). State'te bildirimle ilgili alan yok.
+- **`rules`:** `{rol: {allowed, required, default}}` kanal kodları; `required ⊆ default ⊆ allowed`, `required` sadece PUSH/EMAIL (`ERR030`). `rules`'ta olmayan rol olayı hiç almaz (uygulama içi dahil).
+- **Gönderim** (`utils.notify_users(..., event=)` → `get_channels`): olay pasifse sadece uygulama içi; rol yoksa hiçbir şey; kanal `allowed`'da ve kullanılabilir olmalı (PUSH/EMAIL her zaman, diğerleri `is_active` + `.env` yapılandırılmış: Telegram `TELEGRAM_BOT_USERNAME` + `TELEGRAM_MS_URL`, WhatsApp henüz gönderici yok → hiç kullanılamaz); misafir sadece EMAIL; `required` her zaman, diğerleri tercih ya da `default`; Telegram bağlı chat ister. `event` verilmeyen çağrılar eskisi gibi (uygulama içi + push + mail). `create_notifications(push=)`. Misafir rezervasyonunun müşterisine giden mailde booking linki (`notify_users` ekler).
+- **Olaylar:** `TRANSFER_ACCEPTED` (`psp.notify_transfer_accepted`: personel/operatör ve ayrıca müşteri, "Transfer Confirmed"), `TRANSFER_CANCELLED` (`cancelTransfer` (WITHDRAWN dahil) + `transfer_cancelled` maili, iade varsa `refund_amount`; `removeTransferDriver`). İptali yapan alıcı değildir (eskisi gibi).
+- **GraphQL:** `notificationPreferences` / `updateNotificationPreference(event, channel, enabled)` (ALL; `ERR066` zorunlu, `ERR067` kullanılamaz/izinsiz/pasif olay, `ERR068` Telegram bağlı değil), `connectTelegram` (→ `t.me/<bot>?start=<kod>`, kod cache'te tek kullanımlık, `TELEGRAM_CONNECT_MINUTES`), `disconnectTelegram`. `notificationChannels`/`notificationEvents` ADMIN, STAFF; `updateNotificationChannel` (PUSH/EMAIL kapatılamaz `ERR066`) ve `updateNotificationEvent` sadece ADMIN.
+- **Telegram:** webhook `POST /telegram-webhook/` (`X-Telegram-Bot-Api-Secret-Token` = `TELEGRAM_WEBHOOK_SECRET`, `core/telegram.py`): `/start <kod>` chat'i kullanıcıya bağlar (aynı chat başka hesaptaysa oradan kalkar), geçersiz kodda uyarı mesajı. `tasks.send_telegram` mikroservise (`/telegram/v1/sendMessage`, buton metni alıcının dilinde) gider; `BotBlocked` dönerse chat bağlantısı silinir. `User.telegram_chat_id` GraphQL'de görünmez. Webhook kaydı mikroservisteki `scripts/set_telegram_webhook.py`.
+- Testlerde Telegram ayarları `settings/test.py`'de dolu, mail ve Telegram aynı `core.tasks.post` mock'una gider (URL ile ayrılır).
+
 ### 4.5.1 Periyodik işler (`core/tasks.py`, celery beat)
 - `CELERY_BEAT_SCHEDULE` (`settings/base.py`): `run_hourly_tasks` her saat başı (`crontab(minute=0)`). Çalışması için `celery -A transfer worker` yanında `celery -A transfer beat` gerekir.
 - `run_hourly_tasks` şimdilik sadece `check_transfers_expiring`'i çağırır, yeni saatlik işler buraya eklenir.
@@ -206,7 +215,7 @@ her saat (celery beat) ──► pickup_time'ı geçmiş PENDING ──► EXPIR
 
 ## 5. Hata kodları
 
-`errors.txt` tek kaynak. Sıradaki kod **ERR066**.
+`errors.txt` tek kaynak. Sıradaki kod **ERR069**.
 
 | Aralık | Alan |
 |---|---|
@@ -221,6 +230,7 @@ her saat (celery beat) ──► pickup_time'ı geçmiş PENDING ──► EXPIR
 | ERR036–ERR038 | State |
 | ERR039–ERR041 | City, district (ERR039: city bulunamadı, ERR040/041: kullanımda) |
 | ERR062–ERR065 | Hesapsız rezervasyon (ERR062: e-posta personel/sürücü hesabının, giriş gerekli; ERR063: booking linki/oturumu geçersiz; ERR064: e-postanın açık misafir rezervasyonu çok; ERR065: misafir onayında kod gerekli) |
+| ERR066–ERR068 | Bildirim tercihleri (ERR066: zorunlu kanal kapatılamaz, ERR067: kanal bu olay/rol için kullanılamaz, ERR068: Telegram bağlı değil) |
 | ERR050–ERR054 | İptal sebebi (ERR050: reason bulunamadı/pasif, ERR051: iptal sebebi zorunlu, ERR052: sebep bu iptale uygun değil, ERR053: kod zaten var, ERR054: sebep kullanımda) |
 
 ## 6. Proje kararları (§15)
@@ -234,6 +244,7 @@ her saat (celery beat) ──► pickup_time'ı geçmiş PENDING ──► EXPIR
 | Kayıtta rol seçimi | ✅ CUSTOMER / DRIVER |
 | S3 dosya depolama | ✅ `USE_S3=true` ise, değilse `MEDIA_ROOT` |
 | FCM push | ✅ `FIREBASE_CREDENTIALS` doluysa |
+| Bildirim tercihleri, Telegram | ✅ §4.5.0. WhatsApp sadece kanal kaydı (pasif) |
 | Sosyal giriş | Sorulmadı, ❌ |
 | Araç–sürücü ilişkisi | `Vehicle` modeli, sürücüye bağlı (`Vehicle.driver`). Transfer–sürücü: `TransferDriver` (birden fazla, iç veya dış) |
 | Mesafe/süre kaynağı | İstemci gönderir, fiyat sunucuda |

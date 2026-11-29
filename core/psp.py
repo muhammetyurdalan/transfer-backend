@@ -169,8 +169,9 @@ async def process_payment_return(data):
 async def notify_transfer_accepted(transfer, body, sender_id=None):
     """
     A transfer became ACCEPTED (paid, or confirmed without payment):
-    ADMIN/STAFF and its operator get a notification (body: gettext_noop) and
-    the transfer_accepted email, the customer the email. Needs customer.
+    ADMIN/STAFF and its operator get body, the customer its own text; the
+    TRANSFER_ACCEPTED event's rules pick the channels (transfer_accepted
+    email). Needs customer.
     """
     admin_ids = await utils.get_admin_ids()
     receiver_ids = list((admin_ids | {transfer.operator_id}) - {None})
@@ -180,6 +181,7 @@ async def notify_transfer_accepted(transfer, body, sender_id=None):
         'subject': subject,
         'transfer': utils.get_email_transfer(transfer),
     }
+    event = enums.NotificationEventCode.TRANSFER_ACCEPTED
     await utils.notify_users(
         receiver_ids,
         subject,
@@ -187,14 +189,20 @@ async def notify_transfer_accepted(transfer, body, sender_id=None):
         Action.TRANSFER_ACCEPTED,
         transfer,
         sender_id=sender_id,
-        email_data=email_data
+        email_data=email_data,
+        event=event
     )
-    customer_email_data = email_data
-    if transfer.is_guest_booking:
-        # Only the customer's copy carries the booking link
-        link = utils.get_booking_link(transfer)
-        customer_email_data = {**email_data, 'link': link}
-    await utils.send_email_to(transfer.customer, customer_email_data)
+    # The customer's copy (a guest booking's email carries the link)
+    await utils.notify_users(
+        [transfer.customer_id],
+        gettext_noop('Transfer Confirmed'),
+        gettext_noop('Your transfer #%(id)s is confirmed'),
+        Action.TRANSFER_ACCEPTED,
+        transfer,
+        sender_id=sender_id,
+        email_data=email_data,
+        event=event
+    )
     args = (sender_id, Action.TRANSFER_ACCEPTED, receiver_ids)
     await utils.broadcast(*args, transfer_id=str(transfer.id))
 

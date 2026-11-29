@@ -53,6 +53,22 @@ class Action(TextChoices):
 
 
 @enum
+class NotificationEventCode(TextChoices):
+    # Rows come with migrations, the code triggers them
+    TRANSFER_ACCEPTED = 'TRANSFER_ACCEPTED'
+    TRANSFER_CANCELLED = 'TRANSFER_CANCELLED'
+
+
+@enum
+class NotificationChannelCode(TextChoices):
+    # External channels; in-app notifications (list, WebSocket) always exist
+    PUSH = 'PUSH'
+    EMAIL = 'EMAIL'
+    TELEGRAM = 'TELEGRAM'
+    WHATSAPP = 'WHATSAPP'
+
+
+@enum
 class MessageStatus(TextChoices):
     SENT = 'SENT'
     DELIVERED = 'DELIVERED'

@@ -3,12 +3,12 @@
 # This file is distributed under the same license as the PACKAGE package.
 # FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
 #
-#: core/utils.py:331
+#: core/utils.py:464
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-26 21:53+0300\n"
+"POT-Creation-Date: 2026-11-29 13:37+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -18,29 +18,38 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n != 1);\n"
 
-#: core/psp.py:159
+#: core/psp.py:165 tests.py:36
 #, python-format
 msgid "Transfer #%(id)s is paid and waiting for a driver"
 msgstr "Transfer #%(id)s ist bezahlt und wartet auf einen Fahrer"
 
-#: core/psp.py:171 core/schemas/transfer.py:731
+#: core/psp.py:178 core/schemas/transfer.py:785 tests.py:27
 msgid "New Transfer"
 msgstr "Neuer Transfer"
 
-#: core/psp.py:248
+#: core/psp.py:198
+msgid "Transfer Confirmed"
+msgstr "Transfer bestätigt"
+
+#: core/psp.py:199
+#, python-format
+msgid "Your transfer #%(id)s is confirmed"
+msgstr "Ihr Transfer #%(id)s ist bestätigt"
+
+#: core/psp.py:267
 msgid "New Tip"
 msgstr "Neues Trinkgeld"
 
-#: core/psp.py:249
+#: core/psp.py:268
 #, python-format
 msgid "You received a tip for transfer #%(id)s"
 msgstr "Sie haben ein Trinkgeld für Transfer #%(id)s erhalten"
 
-#: core/psp.py:366
+#: core/psp.py:385
 msgid "Refund"
 msgstr "Rückerstattung"
 
-#: core/psp.py:367
+#: core/psp.py:386
 #, python-format
 msgid "A refund was made for transfer #%(id)s"
 msgstr "Für Transfer #%(id)s wurde eine Rückerstattung vorgenommen"
@@ -58,47 +67,66 @@ msgstr "Neue Nachricht"
 msgid "You have a new message"
 msgstr "Sie haben eine neue Nachricht"
 
-#: core/schemas/transfer.py:428
+#: core/schemas/transfer.py:480 core/schemas/transfer.py:895
+msgid "Transfer Cancelled"
+msgstr "Transfer storniert"
+
+#: core/schemas/transfer.py:488
 msgid "Transfer Unassigned"
 msgstr "Transfer entzogen"
 
-#: core/schemas/transfer.py:429
+#: core/schemas/transfer.py:489
 #, python-format
 msgid "Transfer #%(id)s was unassigned from you"
 msgstr "Transfer #%(id)s wurde Ihnen entzogen"
 
-#: core/schemas/transfer.py:672
+#: core/schemas/transfer.py:726
 #, python-format
 msgid "Transfer #%(id)s is confirmed without payment and waiting for a driver"
 msgstr ""
 "Transfer #%(id)s wurde ohne Zahlung bestätigt und wartet auf einen Fahrer"
 
-#: core/schemas/transfer.py:732
+#: core/schemas/transfer.py:786
 #, python-format
 msgid "Transfer #%(id)s was assigned to you"
 msgstr "Transfer #%(id)s wurde Ihnen zugewiesen"
 
-#: core/schemas/transfer.py:798
+#: core/schemas/transfer.py:852
 msgid "Transfer Status Updated"
 msgstr "Transferstatus aktualisiert"
 
-#: core/schemas/transfer.py:799
+#: core/schemas/transfer.py:853
 #, python-format
 msgid "Transfer #%(id)s status was updated"
 msgstr "Der Status von Transfer #%(id)s wurde aktualisiert"
 
-#: core/schemas/transfer.py:839
-msgid "Transfer Cancelled"
-msgstr "Transfer storniert"
-
-#: core/schemas/transfer.py:840
+#: core/schemas/transfer.py:896
 #, python-format
 msgid "Transfer #%(id)s was cancelled"
 msgstr "Transfer #%(id)s wurde storniert"
 
-#: core/schemas/user.py:61
+#: core/schemas/user.py:61 tests.py:16
 msgid "Verification Code"
 msgstr "Bestätigungscode"
+
+#: core/telegram.py:28
+msgid ""
+"Your Telegram is connected, you will get the notifications you choose here."
+msgstr ""
+"Ihr Telegram ist verbunden, Sie erhalten die gewählten Benachrichtigungen "
+"hier."
+
+#: core/telegram.py:32
+msgid ""
+"This link is invalid or expired. Create a new one from the notification "
+"preferences."
+msgstr ""
+"Dieser Link ist ungültig oder abgelaufen. Erstellen Sie in den "
+"Benachrichtigungseinstellungen einen neuen."
+
+#: core/utils.py:438
+msgid "View Transfer"
+msgstr "Transfer ansehen"
 
 #, python-format
 #~ msgid "Transfer #%(id)s was assigned to another driver"

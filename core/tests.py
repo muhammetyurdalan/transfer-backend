@@ -1105,9 +1105,10 @@ class PaymentDisabledTests(GraphQLTestCase):
             action='TRANSFER_ACCEPTED'
         )
         receivers = {n.user_id async for n in notifications}
-        self.assertEqual(
-            receivers, {self.operator.id, self.admin.id, self.staff.id}
-        )
+        # Staff, the operator and the customer (its own text)
+        self.assertEqual(receivers, {
+            self.operator.id, self.admin.id, self.staff.id, self.customer.id
+        })
         # Accepted: neither confirmed nor paid again
         data = {'id': transfer_id, 'vehicleCategoryId': str(self.sedan.id)}
         result = await self.execute(CONFIRM_TRANSFER, {'data': data}, self.customer)
@@ -2281,10 +2282,12 @@ class TransferTests(GraphQLTestCase):
         self.assertEqual(payment.order_id, 'order_1')
         notifications = models.Notification.objects.filter(action='TRANSFER_ACCEPTED')
         user_ids = {n.user_id async for n in notifications}
-        # Transfer's operator and all ADMIN/STAFF, each also gets an email
-        self.assertEqual(
-            user_ids, {transfer.operator_id, self.admin.id, self.staff.id}
-        )
+        # Transfer's operator, all ADMIN/STAFF and the customer, each also
+        # gets an email (TRANSFER_ACCEPTED event defaults)
+        self.assertEqual(user_ids, {
+            transfer.operator_id, self.admin.id, self.staff.id,
+            self.customer.id
+        })
         operator = await User.objects.aget(pk=transfer.operator_id)
         emails = [
             call.kwargs['json'] for call in self.mail_post.call_args_list
@@ -2304,7 +2307,7 @@ class TransferTests(GraphQLTestCase):
             'action': 'PAYMENT_RETURN', 'id': str(transfer.id), 'success': True
         })
         self.assertEqual(await payments.acount(), 1)
-        self.assertEqual(await notifications.acount(), 3)
+        self.assertEqual(await notifications.acount(), 4)
         self.assertEqual(self.mail_post.call_count, len(emails) + mails_before)
 
     async def test_payment_return_rules(self):
@@ -3824,3 +3827,400 @@ class GuestBookingTests(GraphQLTestCase):
         finally:
             await communicator.disconnect()
         self.assertEqual(event['transferId'], booking['transfer']['id'])
+
+
+NOTIFICATION_PREFERENCES = '''
+query { notificationPreferences {
+  telegramAvailable telegramConnected
+  events { event name channels { channel name required enabled } }
+} }
+'''
+UPDATE_NOTIFICATION_PREFERENCE = '''
+mutation($data: UpdateNotificationPreference!) {
+  updateNotificationPreference(data: $data) {
+    events { event channels { channel required enabled } }
+  }
+}
+'''
+NOTIFICATION_CHANNELS = '''
+query { notificationChannels { id code name isActive isConfigured isCore } }
+'''
+UPDATE_NOTIFICATION_CHANNEL = '''
+mutation($data: UpdateNotificationChannel!) {
+  updateNotificationChannel(data: $data) { code isActive nameTr }
+}
+'''
+NOTIFICATION_EVENTS = '''
+query { notificationEvents {
+  id code name isActive rules { role allowed required default }
+} }
+'''
+UPDATE_NOTIFICATION_EVENT = '''
+mutation($data: UpdateNotificationEvent!) {
+  updateNotificationEvent(data: $data) {
+    code isActive rules { role allowed required default }
+  }
+}
+'''
+CONNECT_TELEGRAM = 'mutation { connectTelegram }'
+DISCONNECT_TELEGRAM = 'mutation { disconnectTelegram { success } }'
+TELEGRAM_WEBHOOK_URL = '/telegram-webhook/'
+TELEGRAM_URL = 'https://telegram.test/telegram/v1/sendMessage'
+
+
+class NotificationPreferenceTests(GraphQLTestCase):
+    def preference(self, result, event, channel):
+        events = {item['event']: item for item in result['events']}
+        channels = {item['channel']: item for item in events[event]['channels']}
+        return channels.get(channel)
+
+    async def set_preference(self, user, event, channel, enabled):
+        data = {'event': event, 'channel': channel, 'enabled': enabled}
+        variables = {'data': data}
+        return await self.execute(UPDATE_NOTIFICATION_PREFERENCE, variables, user)
+
+    async def activate_telegram(self):
+        await models.NotificationChannel.objects.filter(
+            code='TELEGRAM'
+        ).aupdate(is_active=True)
+
+    def sent(self, action=None, url=None):
+        calls = self.mail_post.call_args_list
+        if url:
+            return [call.kwargs['json'] for call in calls if call.args[0] == url]
+        return [
+            call.kwargs['json'] for call in calls
+            if call.args[0] != TELEGRAM_URL
+            and call.kwargs['json'].get('action') == action
+        ]
+
+    async def telegram_webhook(self, update, secret='test-telegram-secret'):
+        return await self.async_client.post(
+            TELEGRAM_WEBHOOK_URL, dumps(update),
+            content_type='application/json',
+            headers={'X-Telegram-Bot-Api-Secret-Token': secret}
+        )
+
+    def start_update(self, code, chat_id=777):
+        return {'message': {
+            'chat': {'id': chat_id, 'type': 'private'},
+            'from': {'language_code': 'tr'},
+            'text': f'/start {code}'
+        }}
+
+    async def connect(self, user, chat_id=777):
+        await self.activate_telegram()
+        link = self.ok(await self.execute(CONNECT_TELEGRAM, user=user), 'connectTelegram')
+        self.assertTrue(link.startswith('https://t.me/test_transfer_bot?start='))
+        response = await self.telegram_webhook(
+            self.start_update(link.split('start=')[1], chat_id)
+        )
+        self.assertEqual(response.status_code, 200)
+
+    async def test_preferences_follow_seeded_rules(self):
+        result = await self.execute(NOTIFICATION_PREFERENCES, user=self.customer)
+        preferences = self.ok(result, 'notificationPreferences')
+        self.assertEqual(
+            [item['event'] for item in preferences['events']],
+            ['TRANSFER_ACCEPTED', 'TRANSFER_CANCELLED']
+        )
+        # Telegram and WhatsApp are inactive: not listed
+        self.assertFalse(preferences['telegramAvailable'])
+        channels = [
+            item['channel'] for item in preferences['events'][0]['channels']
+        ]
+        self.assertEqual(channels, ['PUSH', 'EMAIL'])
+        email = self.preference(preferences, 'TRANSFER_ACCEPTED', 'EMAIL')
+        self.assertEqual(email, {
+            'channel': 'EMAIL', 'name': 'Email', 'required': True,
+            'enabled': True
+        })
+        push = self.preference(preferences, 'TRANSFER_ACCEPTED', 'PUSH')
+        self.assertFalse(push['required'])
+        # DRIVER only gets cancellations
+        result = await self.execute(NOTIFICATION_PREFERENCES, user=self.driver)
+        events = self.ok(result, 'notificationPreferences')['events']
+        self.assertEqual([item['event'] for item in events], ['TRANSFER_CANCELLED'])
+        # Names in the user's language
+        self.customer.language = 'tr'
+        await self.customer.asave()
+        result = await self.execute(NOTIFICATION_PREFERENCES, user=self.customer)
+        events = self.ok(result, 'notificationPreferences')['events']
+        self.assertEqual(events[0]['name'], 'Transfer onaylandı')
+
+    async def test_update_preference(self):
+        result = await self.set_preference(
+            self.customer, 'TRANSFER_ACCEPTED', 'PUSH', False
+        )
+        preferences = self.ok(result, 'updateNotificationPreference')
+        push = self.preference(preferences, 'TRANSFER_ACCEPTED', 'PUSH')
+        self.assertFalse(push['enabled'])
+        self.assertEqual(await models.UserNotificationSetting.objects.acount(), 1)
+        # Saved again: updated, not duplicated
+        result = await self.set_preference(
+            self.customer, 'TRANSFER_ACCEPTED', 'PUSH', True
+        )
+        self.ok(result, 'updateNotificationPreference')
+        self.assertEqual(await models.UserNotificationSetting.objects.acount(), 1)
+        # Required channel
+        result = await self.set_preference(
+            self.customer, 'TRANSFER_ACCEPTED', 'EMAIL', False
+        )
+        self.assertEqual(self.error_code(result), 'ERR066')
+        # Inactive channel, event the role doesn't get
+        result = await self.set_preference(
+            self.customer, 'TRANSFER_ACCEPTED', 'TELEGRAM', True
+        )
+        self.assertEqual(self.error_code(result), 'ERR067')
+        result = await self.set_preference(
+            self.driver, 'TRANSFER_ACCEPTED', 'PUSH', False
+        )
+        self.assertEqual(self.error_code(result), 'ERR067')
+        # Telegram needs a connected chat
+        await self.activate_telegram()
+        result = await self.set_preference(
+            self.customer, 'TRANSFER_ACCEPTED', 'TELEGRAM', True
+        )
+        self.assertEqual(self.error_code(result), 'ERR068')
+
+    async def test_admin_manages_channels(self):
+        result = await self.execute(NOTIFICATION_CHANNELS, user=self.staff)
+        channels = {
+            item['code']: item
+            for item in self.ok(result, 'notificationChannels')
+        }
+        self.assertTrue(channels['PUSH']['isCore'])
+        self.assertTrue(channels['TELEGRAM']['isConfigured'])
+        self.assertFalse(channels['WHATSAPP']['isConfigured'])
+        result = await self.execute(NOTIFICATION_CHANNELS, user=self.customer)
+        self.assertEqual(self.error_code(result), 'ERR001')
+        telegram = {'id': channels['TELEGRAM']['id'], 'isActive': True}
+        # STAFF only reads
+        result = await self.execute(
+            UPDATE_NOTIFICATION_CHANNEL, {'data': telegram}, self.staff
+        )
+        self.assertEqual(self.error_code(result), 'ERR001')
+        telegram['nameTr'] = '  Telegram Bot  '
+        result = await self.execute(
+            UPDATE_NOTIFICATION_CHANNEL, {'data': telegram}, self.admin
+        )
+        self.assertEqual(
+            self.ok(result, 'updateNotificationChannel'),
+            {'code': 'TELEGRAM', 'isActive': True, 'nameTr': 'Telegram Bot'}
+        )
+        # PUSH/EMAIL can't be deactivated
+        data = {'id': channels['EMAIL']['id'], 'isActive': False}
+        result = await self.execute(
+            UPDATE_NOTIFICATION_CHANNEL, {'data': data}, self.admin
+        )
+        self.assertEqual(self.error_code(result), 'ERR066')
+        # Active Telegram shows up in the preferences
+        result = await self.execute(NOTIFICATION_PREFERENCES, user=self.customer)
+        preferences = self.ok(result, 'notificationPreferences')
+        self.assertTrue(preferences['telegramAvailable'])
+        self.assertFalse(
+            self.preference(preferences, 'TRANSFER_ACCEPTED', 'TELEGRAM')['enabled']
+        )
+
+    async def test_admin_updates_event_rules(self):
+        events = self.ok(
+            await self.execute(NOTIFICATION_EVENTS, user=self.admin),
+            'notificationEvents'
+        )
+        cancelled = next(e for e in events if e['code'] == 'TRANSFER_CANCELLED')
+        self.assertEqual(
+            [rule['role'] for rule in cancelled['rules']],
+            ['ADMIN', 'STAFF', 'OPERATOR', 'DRIVER', 'CUSTOMER']
+        )
+
+        def data(*rules, **kwargs):
+            return {'data': {'id': cancelled['id'], 'rules': list(rules), **kwargs}}
+
+        def rule(role, allowed, required, default):
+            return {
+                'role': role, 'allowed': allowed, 'required': required,
+                'default': default
+            }
+
+        invalid = [
+            # required not in default
+            rule('CUSTOMER', ['PUSH', 'EMAIL'], ['EMAIL'], ['PUSH']),
+            # default not in allowed
+            rule('CUSTOMER', ['EMAIL'], [], ['PUSH']),
+            # only PUSH/EMAIL can be required
+            rule('CUSTOMER', ['TELEGRAM'], ['TELEGRAM'], ['TELEGRAM']),
+            # repeated channel
+            rule('CUSTOMER', ['PUSH', 'PUSH'], [], []),
+        ]
+        for item in invalid:
+            result = await self.execute(UPDATE_NOTIFICATION_EVENT, data(item), self.admin)
+            self.assertEqual(self.error_code(result), 'ERR030', item)
+        customer = rule('CUSTOMER', ['EMAIL'], ['EMAIL'], ['EMAIL'])
+        result = await self.execute(
+            UPDATE_NOTIFICATION_EVENT, data(customer, customer), self.admin
+        )
+        self.assertEqual(self.error_code(result), 'ERR030')
+        result = await self.execute(
+            UPDATE_NOTIFICATION_EVENT, data(customer), self.staff
+        )
+        self.assertEqual(self.error_code(result), 'ERR001')
+        result = await self.execute(
+            UPDATE_NOTIFICATION_EVENT, data(customer, isActive=False), self.admin
+        )
+        updated = self.ok(result, 'updateNotificationEvent')
+        self.assertFalse(updated['isActive'])
+        self.assertEqual(updated['rules'], [customer])
+        # Inactive event: no preferences for it, the driver lost it
+        result = await self.execute(NOTIFICATION_PREFERENCES, user=self.customer)
+        events = self.ok(result, 'notificationPreferences')['events']
+        self.assertEqual([e['event'] for e in events], ['TRANSFER_ACCEPTED'])
+
+    async def test_cancellation_follows_preferences(self):
+        transfer = await self.paid_transfer()
+        # The operator turns the cancellation email off
+        result = await self.set_preference(
+            self.operator, 'TRANSFER_CANCELLED', 'EMAIL', False
+        )
+        self.ok(result, 'updateNotificationPreference')
+        result = await self.execute(
+            CANCEL_TRANSFER, {'id': str(transfer.id)}, self.admin
+        )
+        self.ok(result, 'cancelTransfer')
+        emails = self.sent('transfer_cancelled')
+        # The customer's is required, the refund (all) is in it
+        self.assertEqual(
+            [email['to_user']['email'] for email in emails], [self.customer.email]
+        )
+        self.assertEqual(
+            Decimal(emails[0]['transfer']['refund_amount']), Decimal('605.00')
+        )
+        notifications = models.Notification.objects.filter(
+            action='TRANSFER_CANCELLED'
+        )
+        self.assertEqual(
+            {n.user_id async for n in notifications},
+            {self.customer.id, self.operator.id}
+        )
+
+    async def test_inactive_event_keeps_in_app_only(self):
+        await models.NotificationEvent.objects.filter(
+            code='TRANSFER_ACCEPTED'
+        ).aupdate(is_active=False)
+        transfer = await self.paid_transfer()
+        self.assertEqual(self.sent('transfer_accepted'), [])
+        notifications = models.Notification.objects.filter(
+            action='TRANSFER_ACCEPTED'
+        )
+        self.assertEqual(
+            {n.user_id async for n in notifications},
+            {self.customer.id, transfer.operator_id, self.admin.id, self.staff.id}
+        )
+
+    async def test_role_missing_from_rules_gets_nothing(self):
+        event = await models.NotificationEvent.objects.aget(code='TRANSFER_ACCEPTED')
+        del event.rules['STAFF']
+        await event.asave()
+        await self.paid_transfer()
+        notifications = models.Notification.objects.filter(
+            action='TRANSFER_ACCEPTED', user=self.staff
+        )
+        self.assertFalse(await notifications.aexists())
+        emails = [
+            email['to_user']['email'] for email in self.sent('transfer_accepted')
+        ]
+        self.assertNotIn(self.staff.email, emails)
+        self.assertIn(self.admin.email, emails)
+
+    def test_get_channels(self):
+        event = models.NotificationEvent(code='TRANSFER_ACCEPTED', rules={
+            'CUSTOMER': {
+                'allowed': ['PUSH', 'EMAIL', 'TELEGRAM'],
+                'required': ['EMAIL'], 'default': ['PUSH', 'EMAIL'],
+            }
+        })
+        available = {'PUSH', 'EMAIL', 'TELEGRAM'}
+        customer = User(role='CUSTOMER')
+        get = utils.get_channels
+        self.assertEqual(get(customer, event, available, {}), {'PUSH', 'EMAIL'})
+        # Choices can't turn a required channel off
+        choices = {'PUSH': False, 'EMAIL': False, 'TELEGRAM': True}
+        self.assertEqual(get(customer, event, available, choices), {'EMAIL'})
+        customer.telegram_chat_id = '1'
+        self.assertEqual(
+            get(customer, event, available, choices), {'EMAIL', 'TELEGRAM'}
+        )
+        # Unavailable channel (inactive / not set up)
+        self.assertEqual(get(customer, event, {'PUSH', 'EMAIL'}, choices), {'EMAIL'})
+        # Guests: email only
+        guest = User(role='CUSTOMER', is_guest=True)
+        self.assertEqual(get(guest, event, available, {}), {'EMAIL'})
+        self.assertIsNone(get(User(role='DRIVER'), event, available, {}))
+        event.is_active = False
+        self.assertEqual(get(customer, event, available, {}), set())
+
+    async def test_connect_telegram(self):
+        # Unavailable while inactive
+        result = await self.execute(CONNECT_TELEGRAM, user=self.operator)
+        self.assertEqual(self.error_code(result), 'ERR067')
+        await self.connect(self.operator)
+        await self.operator.arefresh_from_db()
+        self.assertEqual(self.operator.telegram_chat_id, '777')
+        sent = self.sent(url=TELEGRAM_URL)
+        self.assertEqual(sent[-1]['chat_id'], '777')
+        result = await self.execute(NOTIFICATION_PREFERENCES, user=self.operator)
+        self.assertTrue(self.ok(result, 'notificationPreferences')['telegramConnected'])
+        # The same chat moves to another account
+        await self.connect(self.admin)
+        await self.operator.arefresh_from_db()
+        self.assertIsNone(self.operator.telegram_chat_id)
+        result = await self.execute(DISCONNECT_TELEGRAM, user=self.admin)
+        self.ok(result, 'disconnectTelegram')
+        await self.admin.arefresh_from_db()
+        self.assertIsNone(self.admin.telegram_chat_id)
+
+    async def test_telegram_webhook_checks(self):
+        await self.activate_telegram()
+        link = self.ok(
+            await self.execute(CONNECT_TELEGRAM, user=self.operator),
+            'connectTelegram'
+        )
+        code = link.split('start=')[1]
+        response = await self.telegram_webhook(self.start_update(code), 'wrong')
+        self.assertEqual(response.status_code, 403)
+        response = await self.telegram_webhook(self.start_update('bad-code'))
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(
+            await User.objects.filter(telegram_chat_id__isnull=False).aexists()
+        )
+        # The user is told the link is invalid (in their Telegram language)
+        self.assertEqual(self.sent(url=TELEGRAM_URL)[-1]['chat_id'], '777')
+        # One-time code
+        await self.telegram_webhook(self.start_update(code))
+        await self.telegram_webhook(self.start_update(code, chat_id=888))
+        await self.operator.arefresh_from_db()
+        self.assertEqual(self.operator.telegram_chat_id, '777')
+        self.assertFalse(
+            await User.objects.filter(telegram_chat_id='888').aexists()
+        )
+
+    async def test_telegram_notification_and_blocked_bot(self):
+        await self.connect(self.operator)
+        result = await self.set_preference(
+            self.operator, 'TRANSFER_ACCEPTED', 'TELEGRAM', True
+        )
+        self.ok(result, 'updateNotificationPreference')
+        self.mail_post.reset_mock()
+        # The bot is blocked: the chat is disconnected
+        self.mail_post.return_value.json.side_effect = lambda: (
+            {'success': False, 'error': 'BotBlocked'}
+            if self.mail_post.call_args.args[0] == TELEGRAM_URL
+            else {'success': True}
+        )
+        transfer = await self.paid_transfer()
+        sent = self.sent(url=TELEGRAM_URL)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(sent[0]['chat_id'], '777')
+        self.assertIn(f'#{transfer.id}', sent[0]['text'])
+        self.assertTrue(sent[0]['link'].endswith(f'/transfers/{transfer.id}'))
+        await self.operator.arefresh_from_db()
+        self.assertIsNone(self.operator.telegram_chat_id)

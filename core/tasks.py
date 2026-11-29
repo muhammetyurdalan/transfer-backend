@@ -41,6 +41,32 @@ def send_email(data):
 
 
 @shared_task
+def send_telegram(user_id, chat_id, text, link=None, button=None):
+    """
+    Sends a Telegram message through the microservice (TELEGRAM_MS_URL).
+    If the user blocked the bot (error BotBlocked) their chat is
+    disconnected. Returns whether it was sent, failures are logged.
+    """
+    data = {'chat_id': chat_id, 'text': text, 'link': link, 'button': button}
+    try:
+        response = post(
+            settings.TELEGRAM_MS_URL, headers=psp.get_headers(), json=data,
+            timeout=30.0
+        ).json()
+    except (HTTPError, ValueError) as error:
+        logger.error('Telegram to user %s failed: %r', user_id, error)
+        return False
+    if response.get('success'):
+        return True
+    error = response.get('error')
+    logger.error('Telegram to user %s failed: %s', user_id, error)
+    if error == 'BotBlocked' and user_id:
+        users = models.User.objects.filter(pk=user_id, telegram_chat_id=chat_id)
+        users.update(telegram_chat_id=None)
+    return False
+
+
+@shared_task
 def send_notification(receiver_ids, title, body, action=None, data=None):
     # For sync callers (celery beat, other tasks). Async resolvers must await
     # utils.create_notifications directly instead of calling this task.

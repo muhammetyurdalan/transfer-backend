@@ -153,6 +153,14 @@ MAIL_MS_URL = env('MAIL_MS_URL', '')
 MS_ACCESS_TOKEN = env('MS_ACCESS_TOKEN', '')
 FRONTEND_URL = env('FRONTEND_URL', 'http://localhost:5173').rstrip('/')
 
+# Telegram notifications: the bot's username (connect link t.me/<bot>), the
+# microservice's send endpoint and the webhook secret (setWebhook
+# secret_token). The channel is unavailable while one is empty.
+TELEGRAM_BOT_USERNAME = env('TELEGRAM_BOT_USERNAME', '')
+TELEGRAM_MS_URL = env('TELEGRAM_MS_URL', '')
+TELEGRAM_WEBHOOK_SECRET = env('TELEGRAM_WEBHOOK_SECRET', '')
+TELEGRAM_CONNECT_MINUTES = 10
+
 
 # Social sign-in: OAuth client ids (id_token audience), comma separated
 

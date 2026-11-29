@@ -21,6 +21,7 @@ User = utils.User
 Status = enums.TransferStatus
 Role = enums.Role
 Action = enums.Action
+NotificationEventCode = enums.NotificationEventCode
 VerifyStatus = enums.VerifyStatus
 ZERO = models.ZERO
 EDITABLE_STATUSES = [Status.PENDING]
@@ -470,6 +471,17 @@ async def get_tip_driver(transfer, transfer_driver_id):
     return transfer_drivers[0].driver
 
 
+def get_cancelled_email(transfer, refund=None):
+    email_transfer = utils.get_email_transfer(transfer)
+    if refund:
+        email_transfer['refund_amount'] = refund.order_amount
+    return {
+        'action': 'transfer_cancelled',
+        'subject': gettext_noop('Transfer Cancelled'),
+        'transfer': email_transfer,
+    }
+
+
 async def notify_unassigned(user, transfer, driver_id):
     await utils.notify_users(
         [driver_id],
@@ -477,7 +489,9 @@ async def notify_unassigned(user, transfer, driver_id):
         gettext_noop('Transfer #%(id)s was unassigned from you'),
         Action.TRANSFER_CANCELLED,
         transfer,
-        sender_id=user.id
+        sender_id=user.id,
+        email_data=get_cancelled_email(transfer),
+        event=NotificationEventCode.TRANSFER_CANCELLED
     )
     args = (user.id, Action.TRANSFER_CANCELLED, [driver_id])
     await utils.broadcast(*args, transfer_id=str(transfer.id))
@@ -864,12 +878,14 @@ class Mutation:
         transfer = await get_transfer(*args)
         await set_cancellation_reason(user, transfer, data)
         cancel_time = timezone.now()
+        refund = None
         if transfer.status == Status.PENDING:
             await psp.expire_payment_link(transfer)
             transfer.status = Status.WITHDRAWN
             action = Action.TRANSFER_WITHDRAWN
         else:
-            await psp.refund_cancelled_transfer(user, transfer, cancel_time)
+            args = (user, transfer, cancel_time)
+            refund = await psp.refund_cancelled_transfer(*args)
             transfer.status = Status.CANCELLED
             action = Action.TRANSFER_CANCELLED
         await transfer.asave()
@@ -880,7 +896,9 @@ class Mutation:
             gettext_noop('Transfer #%(id)s was cancelled'),
             action,
             transfer,
-            sender_id=user.id
+            sender_id=user.id,
+            email_data=get_cancelled_email(transfer, refund),
+            event=NotificationEventCode.TRANSFER_CANCELLED
         )
         args = (user.id, action, receiver_ids)
         await utils.broadcast(*args, transfer_id=str(transfer.id))
