@@ -3,12 +3,12 @@
 # This file is distributed under the same license as the PACKAGE package.
 # FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
 #
-#: core/utils.py:331
+#: core/utils.py:464
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-26 21:53+0300\n"
+"POT-Creation-Date: 2026-11-29 13:37+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -20,29 +20,38 @@ msgstr ""
 "n%10<=4 && (n%100<12 || n%100>14) ? 1 : n%10==0 || (n%10>=5 && n%10<=9) || "
 "(n%100>=11 && n%100<=14)? 2 : 3);\n"
 
-#: core/psp.py:159
+#: core/psp.py:165 tests.py:36
 #, python-format
 msgid "Transfer #%(id)s is paid and waiting for a driver"
 msgstr "Трансфер №%(id)s оплачен и ожидает водителя"
 
-#: core/psp.py:171 core/schemas/transfer.py:731
+#: core/psp.py:178 core/schemas/transfer.py:785 tests.py:27
 msgid "New Transfer"
 msgstr "Новый трансфер"
 
-#: core/psp.py:248
+#: core/psp.py:198
+msgid "Transfer Confirmed"
+msgstr "Трансфер подтверждён"
+
+#: core/psp.py:199
+#, python-format
+msgid "Your transfer #%(id)s is confirmed"
+msgstr "Ваш трансфер №%(id)s подтверждён"
+
+#: core/psp.py:267
 msgid "New Tip"
 msgstr "Новые чаевые"
 
-#: core/psp.py:249
+#: core/psp.py:268
 #, python-format
 msgid "You received a tip for transfer #%(id)s"
 msgstr "Вы получили чаевые за трансфер №%(id)s"
 
-#: core/psp.py:366
+#: core/psp.py:385
 msgid "Refund"
 msgstr "Возврат"
 
-#: core/psp.py:367
+#: core/psp.py:386
 #, python-format
 msgid "A refund was made for transfer #%(id)s"
 msgstr "По трансферу №%(id)s оформлен возврат"
@@ -60,46 +69,62 @@ msgstr "Новое сообщение"
 msgid "You have a new message"
 msgstr "У вас новое сообщение"
 
-#: core/schemas/transfer.py:428
+#: core/schemas/transfer.py:480 core/schemas/transfer.py:895
+msgid "Transfer Cancelled"
+msgstr "Трансфер отменён"
+
+#: core/schemas/transfer.py:488
 msgid "Transfer Unassigned"
 msgstr "Трансфер снят"
 
-#: core/schemas/transfer.py:429
+#: core/schemas/transfer.py:489
 #, python-format
 msgid "Transfer #%(id)s was unassigned from you"
 msgstr "Трансфер №%(id)s снят с вас"
 
-#: core/schemas/transfer.py:672
+#: core/schemas/transfer.py:726
 #, python-format
 msgid "Transfer #%(id)s is confirmed without payment and waiting for a driver"
 msgstr "Трансфер №%(id)s подтверждён без оплаты и ожидает водителя"
 
-#: core/schemas/transfer.py:732
+#: core/schemas/transfer.py:786
 #, python-format
 msgid "Transfer #%(id)s was assigned to you"
 msgstr "Вам назначен трансфер №%(id)s"
 
-#: core/schemas/transfer.py:798
+#: core/schemas/transfer.py:852
 msgid "Transfer Status Updated"
 msgstr "Статус трансфера обновлён"
 
-#: core/schemas/transfer.py:799
+#: core/schemas/transfer.py:853
 #, python-format
 msgid "Transfer #%(id)s status was updated"
 msgstr "Статус трансфера №%(id)s обновлён"
 
-#: core/schemas/transfer.py:839
-msgid "Transfer Cancelled"
-msgstr "Трансфер отменён"
-
-#: core/schemas/transfer.py:840
+#: core/schemas/transfer.py:896
 #, python-format
 msgid "Transfer #%(id)s was cancelled"
 msgstr "Трансфер №%(id)s отменён"
 
-#: core/schemas/user.py:61
+#: core/schemas/user.py:61 tests.py:16
 msgid "Verification Code"
 msgstr "Код подтверждения"
+
+#: core/telegram.py:28
+msgid ""
+"Your Telegram is connected, you will get the notifications you choose here."
+msgstr "Ваш Telegram подключён, выбранные уведомления будут приходить сюда."
+
+#: core/telegram.py:32
+msgid ""
+"This link is invalid or expired. Create a new one from the notification "
+"preferences."
+msgstr ""
+"Ссылка недействительна или устарела. Создайте новую в настройках уведомлений."
+
+#: core/utils.py:438
+msgid "View Transfer"
+msgstr "Посмотреть трансфер"
 
 #, python-format
 #~ msgid "Transfer #%(id)s was assigned to another driver"

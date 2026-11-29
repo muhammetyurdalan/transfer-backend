@@ -3,12 +3,12 @@
 # This file is distributed under the same license as the PACKAGE package.
 # FIRST AUTHOR <EMAIL@ADDRESS>, YEAR.
 #
-#: core/utils.py:331
+#: core/utils.py:464
 msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-26 21:53+0300\n"
+"POT-Creation-Date: 2026-11-29 13:37+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -18,29 +18,38 @@ msgstr ""
 "Content-Transfer-Encoding: 8bit\n"
 "Plural-Forms: nplurals=2; plural=(n > 1);\n"
 
-#: core/psp.py:159
+#: core/psp.py:165 tests.py:36
 #, python-format
 msgid "Transfer #%(id)s is paid and waiting for a driver"
 msgstr "#%(id)s numaralı transfer ödendi, sürücü bekliyor"
 
-#: core/psp.py:171 core/schemas/transfer.py:731
+#: core/psp.py:178 core/schemas/transfer.py:785 tests.py:27
 msgid "New Transfer"
 msgstr "Yeni Transfer"
 
-#: core/psp.py:248
+#: core/psp.py:198
+msgid "Transfer Confirmed"
+msgstr "Transfer Onaylandı"
+
+#: core/psp.py:199
+#, python-format
+msgid "Your transfer #%(id)s is confirmed"
+msgstr "#%(id)s numaralı transferiniz onaylandı"
+
+#: core/psp.py:267
 msgid "New Tip"
 msgstr "Yeni Bahşiş"
 
-#: core/psp.py:249
+#: core/psp.py:268
 #, python-format
 msgid "You received a tip for transfer #%(id)s"
 msgstr "#%(id)s numaralı transfer için bahşiş aldınız"
 
-#: core/psp.py:366
+#: core/psp.py:385
 msgid "Refund"
 msgstr "İade"
 
-#: core/psp.py:367
+#: core/psp.py:386
 #, python-format
 msgid "A refund was made for transfer #%(id)s"
 msgstr "#%(id)s numaralı transfer için iade yapıldı"
@@ -58,46 +67,64 @@ msgstr "Yeni Mesaj"
 msgid "You have a new message"
 msgstr "Yeni bir mesajınız var"
 
-#: core/schemas/transfer.py:428
+#: core/schemas/transfer.py:480 core/schemas/transfer.py:895
+msgid "Transfer Cancelled"
+msgstr "Transfer İptal Edildi"
+
+#: core/schemas/transfer.py:488
 msgid "Transfer Unassigned"
 msgstr "Transfer Geri Alındı"
 
-#: core/schemas/transfer.py:429
+#: core/schemas/transfer.py:489
 #, python-format
 msgid "Transfer #%(id)s was unassigned from you"
 msgstr "#%(id)s numaralı transfer sizden alındı"
 
-#: core/schemas/transfer.py:672
+#: core/schemas/transfer.py:726
 #, python-format
 msgid "Transfer #%(id)s is confirmed without payment and waiting for a driver"
 msgstr "#%(id)s numaralı transfer ödemesiz onaylandı, sürücü bekliyor"
 
-#: core/schemas/transfer.py:732
+#: core/schemas/transfer.py:786
 #, python-format
 msgid "Transfer #%(id)s was assigned to you"
 msgstr "#%(id)s numaralı transfer size atandı"
 
-#: core/schemas/transfer.py:798
+#: core/schemas/transfer.py:852
 msgid "Transfer Status Updated"
 msgstr "Transfer Durumu Güncellendi"
 
-#: core/schemas/transfer.py:799
+#: core/schemas/transfer.py:853
 #, python-format
 msgid "Transfer #%(id)s status was updated"
 msgstr "#%(id)s numaralı transferin durumu güncellendi"
 
-#: core/schemas/transfer.py:839
-msgid "Transfer Cancelled"
-msgstr "Transfer İptal Edildi"
-
-#: core/schemas/transfer.py:840
+#: core/schemas/transfer.py:896
 #, python-format
 msgid "Transfer #%(id)s was cancelled"
 msgstr "#%(id)s numaralı transfer iptal edildi"
 
-#: core/schemas/user.py:61
+#: core/schemas/user.py:61 tests.py:16
 msgid "Verification Code"
 msgstr "Doğrulama Kodu"
+
+#: core/telegram.py:28
+msgid ""
+"Your Telegram is connected, you will get the notifications you choose here."
+msgstr ""
+"Telegram hesabınız bağlandı, seçtiğiniz bildirimleri buradan alacaksınız."
+
+#: core/telegram.py:32
+msgid ""
+"This link is invalid or expired. Create a new one from the notification "
+"preferences."
+msgstr ""
+"Bu bağlantı geçersiz veya süresi dolmuş. Bildirim tercihlerinden yeni bir "
+"bağlantı oluşturun."
+
+#: core/utils.py:438
+msgid "View Transfer"
+msgstr "Transferi Görüntüle"
 
 #, python-format
 #~ msgid "Transfer #%(id)s was assigned to another driver"

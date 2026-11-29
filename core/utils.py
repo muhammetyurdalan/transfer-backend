@@ -256,7 +256,8 @@ async def create_notifications(
     body,
     action=None,
     data=None,
-    sender_id=None
+    sender_id=None,
+    push=True
 ):
     # Guests (no account to sign in) get no in-app notifications or pushes
     receivers = User.objects.filter(
@@ -285,7 +286,7 @@ async def create_notifications(
             notification_id=str(notification.id),
             message=notification.title
         )
-    if settings.FCM_ENABLED and receiver_ids:
+    if push and settings.FCM_ENABLED and receiver_ids:
         from core.tasks import send_push
         push_data = {key: str(value) for key, value in (data or {}).items()}
         if action:
@@ -295,6 +296,81 @@ async def create_notifications(
     return created
 
 
+Channel = enums.NotificationChannelCode
+# Always active (can't be deactivated) and the only ones an event can require
+CORE_CHANNELS = (Channel.PUSH, Channel.EMAIL)
+
+
+def is_channel_configured(code):
+    """Whether the sender of an external channel is set up (.env)."""
+    if code == Channel.TELEGRAM:
+        return bool(
+            settings.TELEGRAM_BOT_USERNAME and settings.TELEGRAM_MS_URL
+        )
+    if code == Channel.WHATSAPP:
+        return False  # No sender yet (needs the Meta business account)
+    return True
+
+
+def is_channel_available(channel):
+    return channel.code in CORE_CHANNELS or (
+        channel.is_active and is_channel_configured(channel.code)
+    )
+
+
+async def get_notification_config(event_code):
+    """The event and the available channel codes (None: unknown event)."""
+    event = await models.NotificationEvent.objects.filter(
+        code=event_code
+    ).afirst()
+    channels = models.NotificationChannel.objects.all()
+    available = {
+        channel.code async for channel in channels
+        if is_channel_available(channel)
+    }
+    return event, available
+
+
+def get_channels(user, event, available, choices):
+    """
+    Where `user` gets `event`: None (no notification at all) or the set of
+    external channel codes (in-app notification exists). choices: the
+    user's {channel code: enabled} for the event.
+    - Inactive event: in-app only. Role missing from rules: nothing.
+    - Only allowed and available channels. Guests: EMAIL only.
+    - Required channels always, the others by choice or default.
+    - TELEGRAM needs a connected chat.
+    """
+    if not event.is_active:
+        return set()
+    rule = event.rules.get(user.role)
+    if not rule:
+        return None
+    allowed = set(rule.get('allowed', [])) & available
+    if user.is_guest:
+        return allowed & {Channel.EMAIL}
+    required = set(rule.get('required', []))
+    default = set(rule.get('default', []))
+    channels = {
+        code for code in allowed
+        if code in required or choices.get(code, code in default)
+    }
+    if not user.telegram_chat_id:
+        channels.discard(Channel.TELEGRAM)
+    return channels
+
+
+async def get_user_choices(user_ids, event):
+    """{user id: {channel code: enabled}} of the users' saved choices."""
+    settings_ = models.UserNotificationSetting.objects.filter(
+        user_id__in=user_ids, event=event
+    ).values_list('user_id', 'channel__code', 'is_enabled')
+    choices = {}
+    async for user_id, code, enabled in settings_:
+        choices.setdefault(user_id, {})[code] = enabled
+    return choices
+
+
 async def notify_users(
     receiver_ids,
     title,
@@ -302,22 +378,66 @@ async def notify_users(
     action,
     transfer,
     sender_id=None,
-    email_data=None
+    email_data=None,
+    event=None
 ):
-    '''Notification in each receiver's language, title/body are gettext_noop.'''
+    '''
+    Notification in each receiver's language, title/body are gettext_noop.
+    With an event (NotificationEventCode) its rules and the receivers'
+    choices pick the channels (get_channels); without, in-app + push and
+    email_data's email to everyone. The customer of a guest booking gets the
+    booking link in the email.
+    '''
     receivers = User.objects.filter(id__in=receiver_ids, is_active=True)
-    async for receiver in receivers.only('id', 'language', 'email'):
+    receivers = receivers.only(
+        'id', 'language', 'email', 'role', 'is_guest', 'telegram_chat_id'
+    )
+    config, choices = None, {}
+    if event:
+        config, available = await get_notification_config(event)
+        if config:
+            choices = await get_user_choices(receiver_ids, config)
+    async for receiver in receivers:
+        if config:
+            args = (receiver, config, available, choices.get(receiver.id, {}))
+            channels = get_channels(*args)
+            if channels is None:
+                continue
+        else:
+            channels = {Channel.PUSH, Channel.EMAIL}
         activate(receiver.language)
+        text = (gettext(title), gettext(body) % {'id': transfer.id})
         await create_notifications(
             [receiver.id],
-            gettext(title),
-            gettext(body) % {'id': transfer.id},
+            *text,
             action=action,
             data=get_transfer_data(transfer),
-            sender_id=sender_id
+            sender_id=sender_id,
+            push=Channel.PUSH in channels
         )
-        if email_data:
-            await send_email_to(receiver, email_data)
+        if email_data and Channel.EMAIL in channels:
+            data = email_data
+            if receiver.id == transfer.customer_id and transfer.is_guest_booking:
+                data = {**email_data, 'link': get_booking_link(transfer)}
+            await send_email_to(receiver, data)
+        if Channel.TELEGRAM in channels:
+            await send_telegram_to(receiver, *text, get_transfer_link(transfer))
+
+
+def get_transfer_link(transfer):
+    return f'{settings.FRONTEND_URL}/transfers/{transfer.pk}'
+
+
+async def send_telegram_to(receiver, title, body, link=None):
+    """
+    Message to receiver's connected Telegram chat (celery), the link as a
+    button in the active language.
+    """
+    from core.tasks import send_telegram
+    text = f'{title}\n{body}' if title else body
+    button = gettext('View Transfer') if link else None
+    args = (receiver.id, receiver.telegram_chat_id, text, link, button)
+    await s2a(send_telegram.delay)(*args)
 
 
 # Email

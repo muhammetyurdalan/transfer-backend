@@ -92,7 +92,13 @@ class UserOrder:
     created_at: sb.auto
 
 
-@sbd.type(models.User, exclude=['password', 'last_login', 'psp_data'])
+@sbd.type(
+    models.User,
+    exclude=[
+        'password', 'last_login', 'psp_data', 'telegram_chat_id',
+        'notification_settings'
+    ]
+)
 class User:
     role: Optional[enums.Role]
     status: Optional[enums.VerifyStatus]
@@ -185,6 +191,98 @@ class Notification:
 class NotificationsPaginated:
     notifications: Optional[List[Notification]]
     count: Optional[int]
+
+
+@sb.type
+class NotificationRule:
+    role: enums.Role
+    allowed: List[enums.NotificationChannelCode]
+    required: List[enums.NotificationChannelCode]
+    default: List[enums.NotificationChannelCode]
+
+
+@sbd.type(models.NotificationChannel, exclude=['user_settings'])
+class NotificationChannel:
+    code: enums.NotificationChannelCode
+    name: Optional[str] = sbd.field(
+        only=['name', 'name_en', 'name_tr', 'name_de', 'name_ru']
+    )
+    name_en: Optional[str]
+    name_tr: Optional[str]
+    name_de: Optional[str]
+    name_ru: Optional[str]
+
+    @sb.field(description='Its sender is set up (.env)')
+    def is_configured(self) -> bool:
+        return utils.is_channel_configured(self.code)
+
+    @sb.field(description='PUSH/EMAIL: always active, can be required')
+    def is_core(self) -> bool:
+        return self.code in utils.CORE_CHANNELS
+
+
+@sbd.type(models.NotificationEvent, exclude=['user_settings', 'rules'])
+class NotificationEvent:
+    code: enums.NotificationEventCode
+    name: Optional[str] = sbd.field(
+        only=['name', 'name_en', 'name_tr', 'name_de', 'name_ru']
+    )
+    description: Optional[str] = sbd.field(
+        only=[
+            'description', 'description_en', 'description_tr',
+            'description_de', 'description_ru'
+        ]
+    )
+    name_en: Optional[str]
+    name_tr: Optional[str]
+    name_de: Optional[str]
+    name_ru: Optional[str]
+    description_en: Optional[str]
+    description_tr: Optional[str]
+    description_de: Optional[str]
+    description_ru: Optional[str]
+
+    @sbd.field(only=['rules'])
+    def rules(self) -> List[NotificationRule]:
+        return [
+            NotificationRule(
+                role=role,
+                allowed=self.rules[role].get('allowed', []),
+                required=self.rules[role].get('required', []),
+                default=self.rules[role].get('default', [])
+            )
+            for role in enums.Role.values if role in self.rules
+        ]
+
+
+@sb.type
+class ChannelPreference:
+    channel: enums.NotificationChannelCode
+    name: str
+    required: bool = sb.field(description='Can\'t be turned off')
+    enabled: bool = sb.field(
+        description='Saved choice or the default (TELEGRAM sends only while '
+        'connected)'
+    )
+
+
+@sb.type
+class EventPreference:
+    event: enums.NotificationEventCode
+    name: str
+    description: str
+    channels: List[ChannelPreference] = sb.field(
+        description='Available channels of the event for the user\'s role'
+    )
+
+
+@sb.type
+class NotificationPreferences:
+    events: List[EventPreference]
+    telegram_available: bool = sb.field(
+        description='Telegram is active and set up (show the connect card)'
+    )
+    telegram_connected: bool
 
 
 # Vehicle category

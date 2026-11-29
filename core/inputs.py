@@ -120,6 +120,54 @@ class SendNotification:
     data: Optional[JSON] = optional()
 
 
+@sb.input
+class NotificationRuleInput:
+    role: enums.Role
+    allowed: List[enums.NotificationChannelCode]
+    required: List[enums.NotificationChannelCode] = sb.field(
+        description='subset of default, only PUSH/EMAIL'
+    )
+    default: List[enums.NotificationChannelCode] = sb.field(
+        description='subset of allowed'
+    )
+
+
+@sb.input
+class UpdateNotificationChannel:
+    id: sb.ID
+    is_active: Optional[bool] = optional('PUSH/EMAIL can\'t be deactivated')
+    name_en: Optional[str] = optional('50 chars max')
+    name_tr: Optional[str] = optional('50 chars max, falls back to en')
+    name_de: Optional[str] = optional('50 chars max, falls back to en')
+    name_ru: Optional[str] = optional('50 chars max, falls back to en')
+    order: Optional[int] = optional()
+
+
+@sb.input
+class UpdateNotificationEvent:
+    id: sb.ID
+    is_active: Optional[bool] = optional('inactive: in-app notifications only')
+    name_en: Optional[str] = optional('100 chars max')
+    name_tr: Optional[str] = optional('100 chars max, falls back to en')
+    name_de: Optional[str] = optional('100 chars max, falls back to en')
+    name_ru: Optional[str] = optional('100 chars max, falls back to en')
+    description_en: Optional[str] = optional('200 chars max')
+    description_tr: Optional[str] = optional('200 chars max')
+    description_de: Optional[str] = optional('200 chars max')
+    description_ru: Optional[str] = optional('200 chars max')
+    order: Optional[int] = optional()
+    rules: Optional[List[NotificationRuleInput]] = optional(
+        'replaces all rules, roles missing from it don\'t get the event'
+    )
+
+
+@sb.input
+class UpdateNotificationPreference:
+    event: enums.NotificationEventCode
+    channel: enums.NotificationChannelCode
+    enabled: bool
+
+
 # State
 
 @sb.input

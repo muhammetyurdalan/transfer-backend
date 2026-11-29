@@ -126,6 +126,10 @@ class User(AbstractBaseUser):
         default=0,
         help_text='Tokens carry it, raising it signs out every session'
     )
+    telegram_chat_id = models.CharField(
+        max_length=32, blank=True, null=True,
+        help_text='Set by the Telegram bot (connectTelegram link)'
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     districts = models.ManyToManyField(District, related_name='users')
 
@@ -288,6 +292,80 @@ class Vehicle(models.Model):
 
     def __str__(self):
         return self.plate
+
+
+class NotificationChannel(models.Model):
+    """
+    External notification channel. Rows come with migrations (code is used
+    by the senders), ADMIN only edits them. PUSH and EMAIL can't be
+    deactivated.
+    """
+    code = models.CharField(
+        max_length=20, unique=True,
+        choices=enums.NotificationChannelCode.choices
+    )
+    name = models.CharField(max_length=50)
+    is_active = models.BooleanField(default=True)
+    order = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+
+    def __str__(self):
+        return self.code
+
+
+class NotificationEvent(models.Model):
+    """
+    Notified event. Rows come with migrations (code triggers them), ADMIN
+    only edits them. rules: {role: {"allowed": [...], "required": [...],
+    "default": [...]}} channel codes, required ⊆ default ⊆ allowed,
+    required only PUSH/EMAIL. Roles missing from rules don't get it.
+    Inactive: only in-app notifications.
+    """
+    code = models.CharField(
+        max_length=30, unique=True,
+        choices=enums.NotificationEventCode.choices
+    )
+    name = models.CharField(max_length=100)
+    description = models.CharField(max_length=200, blank=True)
+    rules = models.JSONField(default=dict)
+    is_active = models.BooleanField(default=True)
+    order = models.PositiveSmallIntegerField(default=0)
+
+    class Meta:
+        ordering = ['order', 'id']
+
+    def __str__(self):
+        return self.code
+
+
+class UserNotificationSetting(models.Model):
+    """A user's choice for an event's channel (missing: the default)."""
+    user = models.ForeignKey(
+        User,
+        related_name='notification_settings',
+        on_delete=models.CASCADE
+    )
+    event = models.ForeignKey(
+        NotificationEvent,
+        related_name='user_settings',
+        on_delete=models.PROTECT
+    )
+    channel = models.ForeignKey(
+        NotificationChannel,
+        related_name='user_settings',
+        on_delete=models.PROTECT
+    )
+    is_enabled = models.BooleanField()
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=['user', 'event', 'channel'],
+                name='unique_user_notification_setting'
+            )
+        ]
 
 
 class Reason(models.Model):
