@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-29 13:37+0300\n"
+"POT-Creation-Date: 2026-11-29 15:03+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -109,14 +109,27 @@ msgstr "Transfer #%(id)s wurde storniert"
 msgid "Verification Code"
 msgstr "Bestätigungscode"
 
-#: core/telegram.py:28
+#: core/telegram.py:31
 msgid ""
 "Your Telegram is connected, you will get the notifications you choose here."
 msgstr ""
 "Ihr Telegram ist verbunden, Sie erhalten die gewählten Benachrichtigungen "
 "hier."
 
-#: core/telegram.py:32
+#: core/telegram.py:35
+#, python-format
+msgid ""
+"This bot only sends %(app)s notifications and does not reply to messages. To "
+"connect your account, use \"Connect Telegram\" under Settings > "
+"Notifications > Preferences on our website. For questions, please use the "
+"messaging in the app."
+msgstr "Dieser Bot sendet nur Benachrichtigungen von %(app)s und beantwortet keine Nachrichten. Um Ihr Konto zu verbinden, nutzen Sie auf unserer Website unter Einstellungen > Benachrichtigungen > Einstellungen die Schaltfläche „Telegram verbinden“. Für Fragen nutzen Sie bitte die Nachrichten in der App."
+
+#: core/telegram.py:40
+msgid "Open Settings"
+msgstr "Einstellungen öffnen"
+
+#: core/telegram.py:42
 msgid ""
 "This link is invalid or expired. Create a new one from the notification "
 "preferences."
