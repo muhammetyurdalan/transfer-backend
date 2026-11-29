@@ -3,6 +3,7 @@ from asgiref.sync import sync_to_async as s2a
 from datetime import timedelta
 from decimal import Decimal
 from django.apps import apps
+from django.conf import settings
 from django.core.cache import cache
 from django.db.backends.utils import CursorWrapper
 from django.test import TestCase, override_settings
@@ -3922,7 +3923,7 @@ class NotificationPreferenceTests(GraphQLTestCase):
         preferences = self.ok(result, 'notificationPreferences')
         self.assertEqual(
             [item['event'] for item in preferences['events']],
-            ['TRANSFER_ACCEPTED', 'TRANSFER_CANCELLED']
+            ['TRANSFER_ACCEPTED', 'TRANSFER_CANCELLED', 'RATING_REQUEST']
         )
         # Telegram and WhatsApp are inactive: not listed
         self.assertFalse(preferences['telegramAvailable'])
@@ -4073,7 +4074,9 @@ class NotificationPreferenceTests(GraphQLTestCase):
         # Inactive event: no preferences for it, the driver lost it
         result = await self.execute(NOTIFICATION_PREFERENCES, user=self.customer)
         events = self.ok(result, 'notificationPreferences')['events']
-        self.assertEqual([e['event'] for e in events], ['TRANSFER_ACCEPTED'])
+        self.assertEqual(
+            [e['event'] for e in events], ['TRANSFER_ACCEPTED', 'RATING_REQUEST']
+        )
 
     async def test_cancellation_follows_preferences(self):
         transfer = await self.paid_transfer()
@@ -4260,3 +4263,247 @@ class NotificationPreferenceTests(GraphQLTestCase):
         self.assertTrue(sent[0]['link'].endswith(f'/transfers/{transfer.id}'))
         await self.operator.arefresh_from_db()
         self.assertIsNone(self.operator.telegram_chat_id)
+
+
+RATE_TRANSFER = '''
+mutation($data: RateTransfer!) {
+  rateTransfer(data: $data) {
+    id ratingDeadline rating { stars comment transferId userId }
+  }
+}
+'''
+TRANSFER_RATING = '''
+query($id: ID!) {
+  transfer(id: $id) { id ratingDeadline rating { stars comment } }
+}
+'''
+TRANSFER_RATINGS = '''
+query($filters: TransferRatingFilter) {
+  transferRatings(filters: $filters, ordering: [{createdAt: DESC}]) {
+    count average ratings { stars comment transfer { id } }
+  }
+}
+'''
+DRIVER_RATING = '''
+query($id: ID!) { adminUser(id: $id) { id ratingAverage ratingCount } }
+'''
+OWN_RATING = '''query { user { id ratingAverage ratingCount } }'''
+AVAILABLE_DRIVER_RATINGS = '''
+query($id: ID!) {
+  availableDrivers(transferId: $id) { users { id ratingAverage ratingCount } }
+}
+'''
+
+
+class RatingTests(GraphQLTestCase):
+    async def completed_transfer(self, driver=None):
+        transfer = await self.assigned_transfer(driver=driver)
+        data = {'id': str(transfer.id), 'status': 'COMPLETED'}
+        result = await self.execute(
+            UPDATE_TRANSFER_STATUS, {'data': data}, driver or self.driver
+        )
+        self.ok(result, 'updateTransferStatus')
+        return await models.Transfer.objects.aget(pk=transfer.id)
+
+    async def rate(self, transfer, stars, comment=None, user=None):
+        data = {'transferId': str(transfer.id), 'stars': stars}
+        if comment is not None:
+            data['comment'] = comment
+        return await self.execute(
+            RATE_TRANSFER, {'data': data}, user or self.customer
+        )
+
+    def emails(self, action):
+        return [
+            call.kwargs['json'] for call in self.mail_post.call_args_list
+            if call.kwargs['json'].get('action') == action
+        ]
+
+    async def test_completion_requests_rating(self):
+        transfer = await self.completed_transfer()
+        self.assertIsNotNone(transfer.completed_at)
+        actions = models.Notification.objects.filter(
+            user=self.customer
+        ).values_list('action', flat=True)
+        actions = [action async for action in actions]
+        # The rating request replaces the customer's status notification
+        self.assertIn('RATING_REQUEST', actions)
+        self.assertNotIn('TRANSFER_STATUS_UPDATED', actions)
+        self.assertTrue(await models.Notification.objects.filter(
+            user=self.operator, action='TRANSFER_STATUS_UPDATED'
+        ).aexists())
+        [email] = self.emails('rating_request')
+        self.assertEqual(email['to_user']['email'], self.customer.email)
+        self.assertTrue(email['link'].endswith(f'/transfers/{transfer.id}'))
+        self.assertEqual(email['transfer']['id'], transfer.id)
+
+    async def test_rate_and_change(self):
+        transfer = await self.completed_transfer()
+        result = await self.rate(transfer, 4, '  Great driver  ')
+        rated = self.ok(result, 'rateTransfer')
+        self.assertEqual(rated['rating']['stars'], 4)
+        self.assertEqual(rated['rating']['comment'], 'Great driver')
+        self.assertEqual(rated['rating']['userId'], str(self.customer.id))
+        self.assertTrue(rated['ratingDeadline'])
+        # Changing keeps one rating, a missing comment stays
+        rated = self.ok(await self.rate(transfer, 5), 'rateTransfer')
+        self.assertEqual(rated['rating'], {
+            'stars': 5, 'comment': 'Great driver',
+            'transferId': str(transfer.id), 'userId': str(self.customer.id)
+        })
+        rated = self.ok(await self.rate(transfer, 5, ''), 'rateTransfer')
+        self.assertEqual(rated['rating']['comment'], '')
+        self.assertEqual(await models.TransferRating.objects.acount(), 1)
+        # No low rating notification for good ratings
+        self.assertFalse(await models.Notification.objects.filter(
+            action='LOW_RATING'
+        ).aexists())
+
+    async def test_rating_filters(self):
+        rated = await self.completed_transfer()
+        open_ = await self.completed_transfer()
+        expired = await self.completed_transfer()
+        self.ok(await self.rate(rated, 4), 'rateTransfer')
+        old = timezone.now() - timedelta(days=settings.RATING_DAYS + 1)
+        await models.Transfer.objects.filter(pk=expired.pk).aupdate(
+            completed_at=old
+        )
+
+        async def ids(filters):
+            result = await self.execute(
+                TRANSFERS_FILTERED, {'filters': filters}, self.customer
+            )
+            transfers = self.ok(result, 'transfers')['transfers']
+            return {int(t['id']) for t in transfers}
+
+        self.assertEqual(await ids({'hasRating': True}), {rated.id})
+        self.assertEqual(
+            await ids({'hasRating': False, 'ratingOpen': True}), {open_.id}
+        )
+        self.assertEqual(
+            await ids({'status': {'exact': 'COMPLETED'}, 'ratingOpen': False}),
+            {expired.id}
+        )
+
+    async def test_rate_checks(self):
+        transfer = await self.assigned_transfer()
+        # Not completed
+        self.assertEqual(self.error_code(await self.rate(transfer, 5)), 'ERR014')
+        transfer = await self.completed_transfer(driver=self.other_driver)
+        for stars, comment in ((0, None), (6, None), (3, 'x' * 1001)):
+            result = await self.rate(transfer, stars, comment)
+            self.assertEqual(self.error_code(result), 'ERR030')
+        # Another customer can't see it, staff and drivers can't rate
+        result = await self.rate(transfer, 5, user=self.other_customer)
+        self.assertEqual(self.error_code(result), 'ERR013')
+        for user in (self.admin, self.operator, self.other_driver):
+            result = await self.rate(transfer, 5, user=user)
+            self.assertEqual(self.error_code(result), 'ERR001')
+        # Rating period
+        completed_at = timezone.now() - timedelta(days=settings.RATING_DAYS, minutes=1)
+        await models.Transfer.objects.filter(pk=transfer.pk).aupdate(
+            completed_at=completed_at
+        )
+        self.assertEqual(self.error_code(await self.rate(transfer, 5)), 'ERR069')
+
+    async def test_low_rating_notifies_once(self):
+        transfer = await self.completed_transfer()
+        self.ok(await self.rate(transfer, 2, 'Late'), 'rateTransfer')
+        notifications = models.Notification.objects.filter(action='LOW_RATING')
+        user_ids = {n.user_id async for n in notifications}
+        self.assertEqual(
+            user_ids, {self.admin.id, self.staff.id, self.operator.id}
+        )
+        [email, *_] = self.emails('low_rating')
+        self.assertEqual(email['transfer']['rating'], 2)
+        self.assertEqual(email['message'], 'Late')
+        # Still low: no new notification; back to low after a good one: again
+        self.ok(await self.rate(transfer, 1), 'rateTransfer')
+        self.assertEqual(await notifications.all().acount(), 3)
+        self.ok(await self.rate(transfer, 4), 'rateTransfer')
+        self.ok(await self.rate(transfer, 2), 'rateTransfer')
+        self.assertEqual(await notifications.all().acount(), 6)
+
+    async def test_visibility(self):
+        transfer = await self.completed_transfer()
+        self.ok(await self.rate(transfer, 3, 'OK'), 'rateTransfer')
+        variables = {'id': str(transfer.id)}
+        for user, comment in (
+            (self.customer, 'OK'), (self.operator, 'OK'), (self.admin, 'OK'),
+            (self.driver, None),
+        ):
+            result = await self.execute(TRANSFER_RATING, variables, user)
+            rating = self.ok(result, 'transfer')['rating']
+            self.assertEqual(rating, {'stars': 3, 'comment': comment}, user)
+        # The list is for ADMIN/STAFF/OPERATOR
+        for user in (self.customer, self.driver):
+            result = await self.execute(TRANSFER_RATINGS, {}, user)
+            self.assertEqual(self.error_code(result), 'ERR001')
+
+    async def test_list_and_driver_average(self):
+        first = await self.completed_transfer()
+        self.ok(await self.rate(first, 5, 'Perfect'), 'rateTransfer')
+        second = await self.completed_transfer(driver=self.other_driver)
+        self.ok(await self.rate(second, 2), 'rateTransfer')
+        third = await self.completed_transfer()
+        self.ok(await self.rate(third, 4), 'rateTransfer')
+        result = await self.execute(TRANSFER_RATINGS, {}, self.staff)
+        ratings = self.ok(result, 'transferRatings')
+        self.assertEqual(ratings['count'], 3)
+        self.assertAlmostEqual(ratings['average'], 11 / 3)
+        self.assertEqual(ratings['ratings'][0]['transfer']['id'], str(third.id))
+        for filters, count in (
+            ({'driverId': str(self.driver.id)}, 2),
+            ({'stars': {'lte': 2}}, 1),
+            ({'hasComment': True}, 1),
+            ({'operatorId': str(self.operator.id)}, 3),
+            ({'transferId': {'exact': str(first.id)}}, 1),
+        ):
+            result = await self.execute(TRANSFER_RATINGS, {'filters': filters}, self.admin)
+            self.assertEqual(self.ok(result, 'transferRatings')['count'], count, filters)
+        # OPERATOR: only the transfers they operate
+        await models.Transfer.objects.filter(pk=second.pk).aupdate(operator=None)
+        result = await self.execute(TRANSFER_RATINGS, {}, self.operator)
+        ratings = self.ok(result, 'transferRatings')
+        self.assertEqual(ratings['count'], 2)
+        self.assertAlmostEqual(ratings['average'], 4.5)
+        # Driver average: ADMIN/STAFF/OPERATOR and the driver themself
+        variables = {'id': str(self.driver.id)}
+        for user in (self.admin, self.operator):
+            result = await self.execute(DRIVER_RATING, variables, user)
+            driver = self.ok(result, 'adminUser')
+            self.assertEqual(
+                (driver['ratingAverage'], driver['ratingCount']), (4.5, 2)
+            )
+        driver = self.ok(await self.execute(OWN_RATING, {}, self.driver), 'user')
+        self.assertEqual((driver['ratingAverage'], driver['ratingCount']), (4.5, 2))
+        customer = self.ok(await self.execute(OWN_RATING, {}, self.customer), 'user')
+        self.assertEqual(
+            (customer['ratingAverage'], customer['ratingCount']), (None, None)
+        )
+        # Shown when assigning
+        transfer = await self.paid_transfer()
+        result = await self.execute(
+            AVAILABLE_DRIVER_RATINGS, {'id': str(transfer.id)}, self.operator
+        )
+        users = {
+            u['id']: (u['ratingAverage'], u['ratingCount'])
+            for u in self.ok(result, 'availableDrivers')['users']
+        }
+        self.assertEqual(users[str(self.driver.id)], (4.5, 2))
+        self.assertEqual(users[str(self.other_driver.id)], (2.0, 1))
+
+    async def test_guest_session_rates(self):
+        transfer = await self.completed_transfer()
+        transfer.access_nonce = utils.new_access_nonce()
+        await transfer.asave(update_fields=['access_nonce'])
+        token = utils.create_guest_token(self.customer, transfer)
+        body = dumps({'query': RATE_TRANSFER, 'variables': {'data': {
+            'transferId': str(transfer.id), 'stars': 5
+        }}})
+        response = await self.async_client.post(
+            URL, body, content_type='application/json',
+            headers={'authorization': token}
+        )
+        rated = self.ok(loads(response.content), 'rateTransfer')
+        self.assertEqual(rated['rating']['stars'], 5)

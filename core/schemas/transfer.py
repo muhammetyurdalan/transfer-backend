@@ -845,16 +845,27 @@ class Mutation:
         valid = data.status in STATUS_TRANSITIONS[transfer.status]
         assert valid, dumps({'code': 'ERR014'})
         transfer.status = data.status
+        completed = data.status == Status.COMPLETED
+        if completed:
+            transfer.completed_at = timezone.now()
         await transfer.asave()
         receiver_ids = await utils.get_receiver_ids(user.id, transfer)
+        # On completion the customer gets the rating request instead
+        notified_ids = [
+            receiver_id for receiver_id in receiver_ids
+            if not (completed and receiver_id == transfer.customer_id)
+        ]
         await utils.notify_users(
-            receiver_ids,
+            notified_ids,
             gettext_noop('Transfer Status Updated'),
             gettext_noop('Transfer #%(id)s status was updated'),
             Action.TRANSFER_STATUS_UPDATED,
             transfer,
             sender_id=user.id
         )
+        if completed:
+            from core.schemas.rating import request_rating
+            await request_rating(transfer, user.id)
         args = (user.id, Action.TRANSFER_STATUS_UPDATED, receiver_ids)
         await utils.broadcast(*args, transfer_id=str(transfer.id))
         return transfer

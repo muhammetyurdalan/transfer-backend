@@ -20,6 +20,8 @@ from core.schemas.invitation import Query as invitation_query
 from core.schemas.invitation import Mutation as invitation_mutation
 from core.schemas.message import Query as message_query
 from core.schemas.message import Mutation as message_mutation
+from core.schemas.rating import Query as rating_query
+from core.schemas.rating import Mutation as rating_mutation
 from core.schemas.notification import Query as notification_query
 from core.schemas.notification import Mutation as notification_mutation
 from core.schemas.reason import Query as reason_query
@@ -47,6 +49,7 @@ queries = (
     invitation_query,
     message_query,
     notification_query,
+    rating_query,
     reason_query,
     state_query,
     transaction_query,
@@ -63,6 +66,7 @@ mutations = (
     invitation_mutation,
     message_mutation,
     notification_mutation,
+    rating_mutation,
     reason_mutation,
     state_mutation,
     transaction_mutation,

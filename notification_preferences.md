@@ -1,6 +1,6 @@
 # Bildirim tercihleri ve dış kanallar (Faz 1 spesifikasyonu)
 
-Durum: **Faz 1 uygulandı (2026-11-29).** Özet `AGENTS.md` §4.5.0'da. Uygulamada netleşenler: `cancelTransfer`'ın ödenmemiş (WITHDRAWN) iptali de `TRANSFER_CANCELLED`; müşteriye `TRANSFER_ACCEPTED`'de kendi metni ("Transfer Confirmed"); Telegram mesajında transfer linki butonu ("View Transfer", alıcının dili); kurallar cache'lenmiyor (gönderim başına iki küçük sorgu); kanal adı/sırası API'de düzenlenebilir, ekranda sadece aktiflik anahtarı var.
+Durum: **Faz 1 uygulandı (2026-11-29).** Özet `AGENTS.md` §4.5.0'da. Uygulamada netleşenler: `cancelTransfer`'ın ödenmemiş (WITHDRAWN) iptali de `TRANSFER_CANCELLED`; müşteriye `TRANSFER_ACCEPTED`'de kendi metni ("Transfer Confirmed"); Telegram mesajında transfer linki butonu ("View Transfer", alıcının dili); kurallar cache'lenmiyor (gönderim başına iki küçük sorgu); kanal adı/sırası API'de düzenlenebilir, ekranda sadece aktiflik anahtarı var. Sonradan eklenen olaylar (migration `0028`, değerlendirme, AGENTS.md §4.3.4): `RATING_REQUEST` (CUSTOMER) ve `LOW_RATING` (ADMIN/STAFF/OPERATOR), varsayılan push + e-posta, zorunlu kanal yok.
 
 Amaç: her kullanıcı hangi olayda hangi kanaldan (push, e-posta, Telegram, WhatsApp) bildirim alacağını seçer; admin olayların rol/kanal kurallarını ve kanalların açıklığını yönetir.
 

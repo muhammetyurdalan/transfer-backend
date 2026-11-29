@@ -84,5 +84,13 @@
             "OPERATOR",
             "CUSTOMER"
         ]
+    },
+    "TransferRating": {
+        "comment": [
+            "ADMIN",
+            "STAFF",
+            "OPERATOR",
+            "CUSTOMER"
+        ]
     }
 }
