@@ -160,6 +160,7 @@ TELEGRAM_BOT_USERNAME = env('TELEGRAM_BOT_USERNAME', '')
 TELEGRAM_MS_URL = env('TELEGRAM_MS_URL', '')
 TELEGRAM_WEBHOOK_SECRET = env('TELEGRAM_WEBHOOK_SECRET', '')
 TELEGRAM_CONNECT_MINUTES = 10
+TELEGRAM_HELP_HOURS = 6
 
 
 # Social sign-in: OAuth client ids (id_token audience), comma separated

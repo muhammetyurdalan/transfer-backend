@@ -4203,6 +4203,42 @@ class NotificationPreferenceTests(GraphQLTestCase):
             await User.objects.filter(telegram_chat_id='888').aexists()
         )
 
+    async def test_telegram_help_reply(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+
+        def message(text, chat_id=555, chat_type='private'):
+            return {'message': {
+                'chat': {'id': chat_id, 'type': chat_type},
+                'from': {'language_code': 'de'}, 'text': text
+            }}
+
+        def helps():
+            return [
+                m for m in self.sent(url=TELEGRAM_URL)
+                if m['button'] and m['link'].endswith(
+                    '/settings/notifications/preferences'
+                )
+            ]
+
+        # /start without a code (bot found by search) and any other text
+        await self.telegram_webhook(message('/start'))
+        self.assertEqual(len(helps()), 1)
+        self.assertEqual(helps()[0]['chat_id'], '555')
+        self.assertIn('Cihan Vip Transfers', helps()[0]['text'])
+        # At most once per chat in TELEGRAM_HELP_HOURS
+        await self.telegram_webhook(message('hello'))
+        self.assertEqual(len(helps()), 1)
+        await self.telegram_webhook(message('hello', chat_id=556))
+        self.assertEqual(len(helps()), 2)
+        # Group chats are ignored
+        await self.telegram_webhook(message('hello', 557, 'group'))
+        self.assertEqual(len(helps()), 2)
+        # A connected chat gets it in the account's language
+        await self.connect(self.operator, chat_id=558)
+        await self.telegram_webhook(message('hi', chat_id=558))
+        self.assertEqual(len(helps()), 3)
+
     async def test_telegram_notification_and_blocked_bot(self):
         await self.connect(self.operator)
         result = await self.set_preference(
