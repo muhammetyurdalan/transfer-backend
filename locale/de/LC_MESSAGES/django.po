@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-30 00:00+0300\n"
+"POT-Creation-Date: 2026-12-01 14:36+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -23,7 +23,7 @@ msgstr ""
 msgid "Transfer #%(id)s is paid and waiting for a driver"
 msgstr "Transfer #%(id)s ist bezahlt und wartet auf einen Fahrer"
 
-#: core/psp.py:178 core/schemas/transfer.py:785 tests.py:27
+#: core/psp.py:178 core/schemas/transfer.py:788 tests.py:27
 msgid "New Transfer"
 msgstr "Neuer Transfer"
 
@@ -85,7 +85,7 @@ msgstr "Bewerten Sie Ihren Transfer #%(id)s, es dauert nur wenige Sekunden"
 msgid "Transfer #%(id)s received a low rating"
 msgstr "Transfer #%(id)s wurde schlecht bewertet"
 
-#: core/schemas/transfer.py:480 core/schemas/transfer.py:906
+#: core/schemas/transfer.py:480 core/schemas/transfer.py:909
 msgid "Transfer Cancelled"
 msgstr "Transfer storniert"
 
@@ -98,27 +98,27 @@ msgstr "Transfer entzogen"
 msgid "Transfer #%(id)s was unassigned from you"
 msgstr "Transfer #%(id)s wurde Ihnen entzogen"
 
-#: core/schemas/transfer.py:726
+#: core/schemas/transfer.py:729
 #, python-format
 msgid "Transfer #%(id)s is confirmed without payment and waiting for a driver"
 msgstr ""
 "Transfer #%(id)s wurde ohne Zahlung bestätigt und wartet auf einen Fahrer"
 
-#: core/schemas/transfer.py:786
+#: core/schemas/transfer.py:789
 #, python-format
 msgid "Transfer #%(id)s was assigned to you"
 msgstr "Transfer #%(id)s wurde Ihnen zugewiesen"
 
-#: core/schemas/transfer.py:860
+#: core/schemas/transfer.py:863
 msgid "Transfer Status Updated"
 msgstr "Transferstatus aktualisiert"
 
-#: core/schemas/transfer.py:861
+#: core/schemas/transfer.py:864
 #, python-format
 msgid "Transfer #%(id)s status was updated"
 msgstr "Der Status von Transfer #%(id)s wurde aktualisiert"
 
-#: core/schemas/transfer.py:907
+#: core/schemas/transfer.py:910
 #, python-format
 msgid "Transfer #%(id)s was cancelled"
 msgstr "Transfer #%(id)s wurde storniert"
@@ -126,6 +126,10 @@ msgstr "Transfer #%(id)s wurde storniert"
 #: core/schemas/user.py:61 tests.py:16
 msgid "Verification Code"
 msgstr "Bestätigungscode"
+
+#: core/tasks.py:117
+msgid "Your transfer starts in 1 hour"
+msgstr "Ihr Transfer beginnt in 1 Stunde"
 
 #: core/telegram.py:31
 msgid ""

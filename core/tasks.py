@@ -4,6 +4,7 @@ from datetime import timedelta
 from django.conf import settings
 from django.db.models import Q
 from django.utils import timezone
+from django.utils.translation import gettext_noop
 from fcm_django.models import FCMDevice
 from firebase_admin.messaging import Message, Notification
 from httpx import HTTPError, post
@@ -93,8 +94,71 @@ def send_push(receiver_ids, title, body, data=None):
 # Periodic (celery beat, CELERY_BEAT_SCHEDULE)
 
 @shared_task
-def run_hourly_tasks():
-    return {'expired_transfers': a2s(check_transfers_expiring)()}
+def run_periodic_tasks():
+    """
+    Every 5 minutes ('periodic-tasks'). New periodic checks are added here;
+    each runs on its own, a failing one is logged and does not stop the
+    others (its result is None).
+    """
+    checks = (
+        ('expired_transfers', check_transfers_expiring),
+        ('reminded_transfers', check_pickup_reminders),
+    )
+    results = {}
+    for name, check in checks:
+        try:
+            results[name] = a2s(check)()
+        except Exception:
+            logger.exception('Periodic check %s failed', name)
+            results[name] = None
+    return results
+
+
+def get_pickup_reminder_email(transfer):
+    """
+    pickup_reminder email: be at the pickup point on time, contact the
+    operators through messaging. The link opens the transfer's messages
+    (guest booking: the booking page, where its messages are).
+    """
+    link = f'{settings.FRONTEND_URL}/messages/{transfer.pk}'
+    if transfer.is_guest_booking:
+        link = utils.get_booking_link(transfer)
+    return {
+        'action': 'pickup_reminder',
+        'subject': gettext_noop('Your transfer starts in 1 hour'),
+        'transfer': utils.get_email_transfer(transfer),
+        'link': link,
+    }
+
+
+async def check_pickup_reminders():
+    """
+    Emails the customer of each ACCEPTED transfer whose pickup is within
+    PICKUP_REMINDER_MINUTES, in their language, once
+    (pickup_reminder_sent_at, a conditional update so overlapping runs do
+    not send twice). Returns the reminded transfer ids.
+    """
+    now = timezone.now()
+    until = now + timedelta(minutes=settings.PICKUP_REMINDER_MINUTES)
+    transfers = models.Transfer.objects.filter(
+        status=Status.ACCEPTED, pickup_time__gt=now, pickup_time__lte=until,
+        pickup_reminder_sent_at__isnull=True
+    ).select_related('customer')
+    reminded_ids = []
+    async for transfer in transfers:
+        unsent = models.Transfer.objects.filter(
+            pk=transfer.pk, pickup_reminder_sent_at__isnull=True
+        )
+        if not await unsent.aupdate(pickup_reminder_sent_at=now):
+            continue
+        customer = transfer.customer
+        if not customer or not customer.is_active or not customer.email:
+            continue
+        await utils.send_email_to(customer, get_pickup_reminder_email(transfer))
+        reminded_ids.append(transfer.pk)
+    if reminded_ids:
+        logger.info('Pickup reminders: %s', reminded_ids)
+    return reminded_ids
 
 
 async def check_transfers_expiring():
