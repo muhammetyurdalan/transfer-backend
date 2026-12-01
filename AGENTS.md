@@ -60,7 +60,7 @@ availableDrivers / availableVehicles ──► assignDriver (en fazla vehicle_co
 updateTransferStatus ──► STARTED ──► COMPLETED ──► tipDriver, rateTransfer (§4.3.4)
    │                    (ACCEPTED ──► COMPLETED de olur: "başlat ve bitir" tek adımda) ──► /createTipLink ──► TIP_RETURN
 cancelTransfer(id, cancellationReasonId | cancellationReasonText) (PENDING/ACCEPTED, sebep zorunlu) ──► ödenmişse /refundPayment, değilse /expirePaymentLink
-her saat (celery beat) ──► pickup_time'ı geçmiş PENDING ──► EXPIRED + /expirePaymentLink
+5 dakikada bir (celery beat) ──► pickup_time'ı geçmiş PENDING ──► EXPIRED + /expirePaymentLink; alışa ≤ 1 saat kalan ACCEPTED ──► müşteriye pickup_reminder maili
 ```
 
 ### 4.0 Konum (`State` → `City` → `District`)
@@ -217,9 +217,10 @@ her saat (celery beat) ──► pickup_time'ı geçmiş PENDING ──► EXPIR
 - **Telegram:** webhook `POST /telegram-webhook/` (`X-Telegram-Bot-Api-Secret-Token` = `TELEGRAM_WEBHOOK_SECRET`, `core/telegram.py`): `/start <kod>` chat'i kullanıcıya bağlar (aynı chat başka hesaptaysa oradan kalkar), geçersiz kodda uyarı mesajı. Bot sohbet etmez: kodsuz `/start` ve diğer özel mesajlara yardım cevabı (alıcının/hesabın dilinde, "Ayarları Aç" butonu `FRONTEND_URL/settings/notifications/preferences`), aynı chat'e en fazla `TELEGRAM_HELP_HOURS` (6) saatte bir (cache; cache'e ulaşılamazsa gönderilmez). Grup mesajları yok sayılır. `tasks.send_telegram` mikroservise (`/telegram/v1/sendMessage`, buton metni alıcının dilinde) gider; `BotBlocked` dönerse chat bağlantısı silinir. `User.telegram_chat_id` GraphQL'de görünmez. Webhook kaydı mikroservisteki `scripts/set_telegram_webhook.py`.
 - Testlerde Telegram ayarları `settings/test.py`'de dolu, mail ve Telegram aynı `core.tasks.post` mock'una gider (URL ile ayrılır).
 
-### 4.5.1 Periyodik işler (`core/tasks.py`, celery beat)
-- `CELERY_BEAT_SCHEDULE` (`settings/base.py`): `run_hourly_tasks` her saat başı (`crontab(minute=0)`). Çalışması için `celery -A transfer worker` yanında `celery -A transfer beat` gerekir.
-- `run_hourly_tasks` şimdilik sadece `check_transfers_expiring`'i çağırır, yeni saatlik işler buraya eklenir.
+### 4.5.1 Periyodik işler (`core/tasks.py`, celery beat, 5 dakikada bir)
+- `CELERY_BEAT_SCHEDULE` (`settings/base.py`): tek giriş `periodic-tasks` → `run_periodic_tasks` 5 dakikada bir (`crontab(minute='*/5')`). Çalışması için `celery -A transfer worker` yanında `celery -A transfer beat` gerekir.
+- `run_periodic_tasks` sırayla `check_transfers_expiring` ve `check_pickup_reminders`'ı çağırır; yeni periyodik işler buraya eklenir. Biri hata verirse loglanır (sonucu `None`), diğerleri yine çalışır. Her iş koşullu update ile kendini korur, sık çalışması güvenli.
+- `check_pickup_reminders`: alışına `PICKUP_REMINDER_MINUTES` (60) veya daha az kalmış `ACCEPTED` transferin müşterisine, müşterinin dilinde `pickup_reminder` maili ("Your transfer starts in 1 hour": başlangıç noktasında zamanında olun, sorun/talep için uygulama içi mesajlaşma). Link transferin mesajları (`FRONTEND_URL/messages/<id>`), misafir rezervasyonunda booking linki. Transfer başına bir kez (`Transfer.pickup_reminder_sent_at`, koşullu update; migration `0029`). Sadece mail, bildirim/push yok. Alış saati yaklaşırken ödenen transfer de (pencere içindeyse) bir sonraki çalışmada mail alır. Şablon mikroserviste (`pickup_reminder_*`, metinde "1 saat" sabit).
 - `check_transfers_expiring`: `pickup_time`'ı geçmiş **sadece `PENDING`** (ödenmemiş) transferler `EXPIRED` olur, ödeme linki `/expirePaymentLink` ile kapatılır. Koşullu update ile yapılır, aynı anda gelen ödeme kazanır. `ACCEPTED`/`STARTED` transferlere dokunulmaz (kullanıcı kararı, ödenmiş transfer otomatik expire/iade edilmez). Bildirim gönderilmez.
 
 ### 4.6 WebSocket olayları (`subscribe`, `SubscriptionResponse`)

@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-30 00:00+0300\n"
+"POT-Creation-Date: 2026-12-01 14:36+0300\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -25,7 +25,7 @@ msgstr ""
 msgid "Transfer #%(id)s is paid and waiting for a driver"
 msgstr "Трансфер №%(id)s оплачен и ожидает водителя"
 
-#: core/psp.py:178 core/schemas/transfer.py:785 tests.py:27
+#: core/psp.py:178 core/schemas/transfer.py:788 tests.py:27
 msgid "New Transfer"
 msgstr "Новый трансфер"
 
@@ -87,7 +87,7 @@ msgstr "Оцените трансфер #%(id)s, это займёт неско�
 msgid "Transfer #%(id)s received a low rating"
 msgstr "Трансфер #%(id)s получил низкую оценку"
 
-#: core/schemas/transfer.py:480 core/schemas/transfer.py:906
+#: core/schemas/transfer.py:480 core/schemas/transfer.py:909
 msgid "Transfer Cancelled"
 msgstr "Трансфер отменён"
 
@@ -100,26 +100,26 @@ msgstr "Трансфер снят"
 msgid "Transfer #%(id)s was unassigned from you"
 msgstr "Трансфер №%(id)s снят с вас"
 
-#: core/schemas/transfer.py:726
+#: core/schemas/transfer.py:729
 #, python-format
 msgid "Transfer #%(id)s is confirmed without payment and waiting for a driver"
 msgstr "Трансфер №%(id)s подтверждён без оплаты и ожидает водителя"
 
-#: core/schemas/transfer.py:786
+#: core/schemas/transfer.py:789
 #, python-format
 msgid "Transfer #%(id)s was assigned to you"
 msgstr "Вам назначен трансфер №%(id)s"
 
-#: core/schemas/transfer.py:860
+#: core/schemas/transfer.py:863
 msgid "Transfer Status Updated"
 msgstr "Статус трансфера обновлён"
 
-#: core/schemas/transfer.py:861
+#: core/schemas/transfer.py:864
 #, python-format
 msgid "Transfer #%(id)s status was updated"
 msgstr "Статус трансфера №%(id)s обновлён"
 
-#: core/schemas/transfer.py:907
+#: core/schemas/transfer.py:910
 #, python-format
 msgid "Transfer #%(id)s was cancelled"
 msgstr "Трансфер №%(id)s отменён"
@@ -127,6 +127,10 @@ msgstr "Трансфер №%(id)s отменён"
 #: core/schemas/user.py:61 tests.py:16
 msgid "Verification Code"
 msgstr "Код подтверждения"
+
+#: core/tasks.py:117
+msgid "Your transfer starts in 1 hour"
+msgstr "До вашего трансфера остался 1 час"
 
 #: core/telegram.py:31
 msgid ""

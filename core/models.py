@@ -508,6 +508,11 @@ class Transfer(models.Model):
         blank=True, null=True,
         help_text='When it became COMPLETED, starts the rating period'
     )
+    pickup_reminder_sent_at = models.DateTimeField(
+        blank=True, null=True,
+        help_text='When the customer was emailed that the pickup is near '
+        '(PICKUP_REMINDER_MINUTES), sent once'
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

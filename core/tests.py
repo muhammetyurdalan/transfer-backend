@@ -2974,12 +2974,51 @@ class ExpiringTests(GraphQLTestCase):
         # Already expired ones are skipped on the next run
         self.assertEqual(await tasks.check_transfers_expiring(), [])
 
-    def test_hourly_schedule(self):
-        from django.conf import settings
-        entry = settings.CELERY_BEAT_SCHEDULE['hourly-tasks']
-        self.assertEqual(entry['task'], 'core.tasks.run_hourly_tasks')
-        self.assertEqual(tasks.run_hourly_tasks.delay().get(), {
-            'expired_transfers': []
+    async def test_pickup_reminders(self):
+        async def at(transfer, minutes, **fields):
+            await models.Transfer.objects.filter(pk=transfer.pk).aupdate(
+                pickup_time=timezone.now() + timedelta(minutes=minutes), **fields
+            )
+            return transfer.pk
+
+        soon = await at(await self.paid_transfer(), 40)
+        later = await at(await self.paid_transfer(), 90)
+        started = await at(await self.paid_transfer(), 30, status='STARTED')
+        await self.customer.__class__.objects.filter(pk=self.customer.pk).aupdate(
+            language='tr'
+        )
+        self.mail_post.reset_mock()
+        self.assertEqual(await tasks.check_pickup_reminders(), [soon])
+        [email] = [
+            call.kwargs['json'] for call in self.mail_post.call_args_list
+            if call.kwargs['json'].get('action') == 'pickup_reminder'
+        ]
+        self.assertEqual(
+            email['to_user'], {'email': self.customer.email, 'language': 'tr'}
+        )
+        self.assertEqual(email['subject'], 'Transferinize 1 saat kaldı')
+        self.assertTrue(email['link'].endswith(f'/messages/{soon}'))
+        self.assertEqual(email['transfer']['id'], soon)
+        # Sent once; the later one is reminded when its hour comes
+        self.assertEqual(await tasks.check_pickup_reminders(), [])
+        await at(models.Transfer(pk=later), 50)
+        self.assertEqual(await tasks.check_pickup_reminders(), [later])
+        self.assertIsNone((await models.Transfer.objects.aget(
+            pk=started
+        )).pickup_reminder_sent_at)
+
+    def test_periodic_schedule(self):
+        entry = settings.CELERY_BEAT_SCHEDULE['periodic-tasks']
+        self.assertEqual(entry['task'], 'core.tasks.run_periodic_tasks')
+        self.assertEqual(tasks.run_periodic_tasks.delay().get(), {
+            'expired_transfers': [], 'reminded_transfers': []
+        })
+        # A failing check is logged, the others still run
+        with patch('core.tasks.check_transfers_expiring', side_effect=ValueError):
+            with self.assertLogs('core.tasks', 'ERROR'):
+                result = tasks.run_periodic_tasks.delay().get()
+        self.assertEqual(result, {
+            'expired_transfers': None, 'reminded_transfers': []
         })
 
 

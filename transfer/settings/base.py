@@ -161,6 +161,7 @@ TELEGRAM_MS_URL = env('TELEGRAM_MS_URL', '')
 TELEGRAM_WEBHOOK_SECRET = env('TELEGRAM_WEBHOOK_SECRET', '')
 TELEGRAM_CONNECT_MINUTES = 10
 RATING_DAYS = 30
+PICKUP_REMINDER_MINUTES = 60
 LOW_RATING_STARS = 2
 TELEGRAM_HELP_HOURS = 6
 
@@ -178,9 +179,9 @@ INVITATION_EXPIRE_DAYS = int(env('INVITATION_EXPIRE_DAYS', '7'))
 CELERY_BROKER_URL = env('CELERY_BROKER_URL', 'redis://localhost:6379/1')
 CELERY_TASK_ALWAYS_EAGER = False
 CELERY_BEAT_SCHEDULE = {
-    'hourly-tasks': {
-        'task': 'core.tasks.run_hourly_tasks',
-        'schedule': crontab(minute=0),
+    'periodic-tasks': {
+        'task': 'core.tasks.run_periodic_tasks',
+        'schedule': crontab(minute='*/5'),
     },
 }
 
