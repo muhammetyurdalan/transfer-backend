@@ -1079,9 +1079,18 @@ class PaymentDisabledTests(GraphQLTestCase):
         state = await models.State.objects.aget(pk=self.turkey.id)
         self.assertFalse(state.payment_enabled)
 
-    async def test_confirm_requires_payment_off(self):
-        _, result = await self.confirm()
-        self.assertEqual(self.error_code(result), 'ERR061')
+    async def test_confirm_when_payment_on(self):
+        # Pay in the vehicle is allowed where online payment is on too
+        transfer_id, result = await self.confirm()
+        transfer = self.ok(result, 'confirmTransfer')
+        self.assertEqual(transfer['status'], 'ACCEPTED')
+        saved = await models.Transfer.objects.aget(pk=transfer_id)
+        self.assertTrue(saved.is_offline_payment)
+        self.assertEqual(saved.cancel_price, Decimal('0'))
+
+    async def test_confirm_rejects_unconditional(self):
+        _, result = await self.confirm(refundOption='UNCONDITIONAL')
+        self.assertEqual(self.error_code(result), 'ERR055')
 
     async def test_pay_when_off(self):
         await self.disable_payment()
@@ -3729,11 +3738,11 @@ class GuestBookingTests(GraphQLTestCase):
             result = await self.as_token(CONFIRM_TRANSFER, {'data': data}, session)
         self.assertEqual(self.ok(result, 'confirmTransfer')['status'], 'ACCEPTED')
 
-    async def test_send_code_requires_payment_off(self):
+    async def test_send_code_when_payment_on(self):
         booking = await self.booked()
         variables = {'transferId': booking['transfer']['id']}
         result = await self.as_token(SEND_CONFIRM_CODE, variables, booking['session'])
-        self.assertEqual(self.error_code(result), 'ERR061')
+        self.assertTrue(self.ok(result, 'sendConfirmCode')['secret'])
 
     async def test_cancel_with_public_reason(self):
         reason = await models.Reason.objects.acreate(

@@ -690,9 +690,10 @@ class Mutation:
         data: inputs.ConfirmTransfer
     ) -> outputs.Transfer:
         """
-        payTransfer without payment, only when the transfer's state turned
-        payment off (ERR061 otherwise): same checks and vehicle choice
-        (no UNCONDITIONAL refund, ERR055), any open payment link is expired,
+        payTransfer without payment (pay in the vehicle), whether or not the
+        transfer's state takes online payments: same checks and vehicle
+        choice (no UNCONDITIONAL refund, ERR055), any open payment link is
+        expired,
         the transfer becomes ACCEPTED with isOfflinePayment (the fare is
         collected outside the app) and operators are notified like a paid one.
         A guest session needs the code of sendConfirmCode (codeSecret, code).
@@ -700,7 +701,9 @@ class Mutation:
         user = info.context['user']
         expand = ['customer', 'state']
         transfer = await get_transfer(user, data.id, EDITABLE_STATUSES, expand)
-        assert not payment_enabled(transfer), dumps({'code': 'ERR061'})
+        # Cancellation protection is part of an online payment only
+        unconditional = data.refund_option == enums.RefundOption.UNCONDITIONAL
+        assert not unconditional, dumps({'code': 'ERR055'})
         if utils.get_guest_transfer_id(user) is not None:
             await check_confirm_code(transfer, data)
         check_pickup_time(transfer.pickup_time)

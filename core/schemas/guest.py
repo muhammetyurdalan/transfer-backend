@@ -20,7 +20,7 @@ from core.decorators import append_user, permission_required
 from core.ratelimit import check_rate_limit
 from core.schemas.transfer import (
     IGNORED_CREATE_FIELDS, get_transfer, get_vehicle_options,
-    payment_enabled, prepare_new_transfer, save_new_transfer
+    prepare_new_transfer, save_new_transfer
 )
 from core.schemas.user import get_code_response, send_code
 
@@ -224,13 +224,12 @@ class Mutation:
         transfer_id: sb.ID
     ) -> outputs.CodeResponse:
         """
-        Emails a code to the booking's email for confirmTransfer (payment
-        off, ERR061 otherwise), the email is not verified otherwise.
+        Emails a code to the booking's email for confirmTransfer (pay in the
+        vehicle), the email is not verified otherwise.
         """
         user = info.context['user']
         expand = ['state']
         transfer = await get_transfer(user, transfer_id, [Status.PENDING], expand)
-        assert not payment_enabled(transfer), dumps({'code': 'ERR061'})
         limit = settings.GUEST_CODE_ATTEMPTS
         window = settings.CODE_EXPIRE_SECONDS
         scope = f'guest_send_code:{transfer.pk}'

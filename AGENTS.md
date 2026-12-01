@@ -51,7 +51,7 @@ Kayıt e-posta doğrulamalı (`getCode` → `validateCode`) iki mutation'la yap�
 createTransfer(vehicleCategoryId?, vehicleCount?, refundOption?) ──► PENDING + vehicleOptions (uygun kategoriler, her biri fiyatlı); seçim verilirse fiyatıyla kaydedilir, link açılmaz
    │ (updateTransfer: rota/ihtiyaç değişirse seçim sıfırlanır, link expire edilir; vehicleCategoryId verilirse yeni seçim yazılır)
 payTransfer(vehicleCategoryId, vehicleCount?, refundOption?) ──► yolcu boşsa müşteriden (yine boşsa ERR058/ERR057), kategori + araç sayısı + customer_price (birim × sayı) + cancel_price (koşulsuz iadede) yazılır, /createPaymentLink (price = toplam)
-   │ (state'te ödeme kapalıysa payTransfer ERR060, yerine confirmTransfer ──► doğrudan ACCEPTED + isOfflinePayment, §4.3.2)
+   │ (araç içinde ödeme: confirmTransfer ──► doğrudan ACCEPTED + isOfflinePayment, her bölgede; state'te ödeme kapalıysa payTransfer ERR060, §4.3.2)
    │
 psp-return PAYMENT_RETURN success ──► PAID, PAYMENT transaction, tüm OPERATOR'lere bildirim (TRANSFER_PAID)
    │
@@ -157,7 +157,7 @@ her saat (celery beat) ──► pickup_time'ı geçmiş PENDING ──► EXPIR
 
 ### 4.3.2 Ödemeyi kapatma (`State.payment_enabled`)
 - ADMIN/STAFF `updateState(paymentEnabled: false)` ile bölgede online ödemeyi kapatır. Kapalıyken `payTransfer` ve `tipDriver` `ERR060`, koşulsuz iade seçilemez (`get_cancel_price` `ERR055`; create/update/confirm hepsinde).
-- **`confirmTransfer(data: ConfirmTransfer)`** (CUSTOMER, OPERATOR, ADMIN, STAFF; `PayTransfer` ile aynı alanlar): sadece ödeme kapalıyken (açıksa `ERR061`). `payTransfer`'ın kontrolleri ve araç seçimi, açık ödeme linki expire edilir, koşullu update ile `PENDING → ACCEPTED` + `Transfer.is_offline_payment = true` (eski linkin ödemesi araya girdiyse `ERR014`). Bildirim ödenmiş transferdeki gibi (`psp.notify_transfer_accepted`: ADMIN/STAFF + operatör bildirimi ve `transfer_accepted` maili, müşteriye mail, `TRANSFER_ACCEPTED`), metni "confirmed without payment". PAYMENT transaction oluşmaz, ücret sistem dışında alınır.
+- **`confirmTransfer(data: ConfirmTransfer)`** (CUSTOMER, OPERATOR, ADMIN, STAFF; `PayTransfer` ile aynı alanlar): araç içinde ödeme; state'te online ödeme açık da olsa kapalı da olsa kullanılabilir. `UNCONDITIONAL` iade `ERR055` (güvence online ödemenin parçası). `payTransfer`'ın kontrolleri ve araç seçimi, açık ödeme linki expire edilir, koşullu update ile `PENDING → ACCEPTED` + `Transfer.is_offline_payment = true` (eski linkin ödemesi araya girdiyse `ERR014`). Bildirim ödenmiş transferdeki gibi (`psp.notify_transfer_accepted`: ADMIN/STAFF + operatör bildirimi ve `transfer_accepted` maili, müşteriye mail, `TRANSFER_ACCEPTED`), metni "confirmed without payment". PAYMENT transaction oluşmaz, ücret sistem dışında alınır.
 - `isOfflinePayment` transferi iptal etmek iade çağırmaz (`refund_cancelled_transfer` PAYMENT yoksa bir şey yapmaz), müşteri iptal cezası uygulanamaz.
 - Anahtar kapatılınca açık ödeme linklerine dokunulmaz: kendi süresinde kapanır, ödenirse webhook normal işler. `refundTransaction`/`retryRefund` kapalı bölgede de çalışır (eski ödemeler).
 
@@ -172,7 +172,7 @@ her saat (celery beat) ──► pickup_time'ı geçmiş PENDING ──► EXPIR
 - **Link token'ı:** `HMAC(SECRET_KEY, "<id>:<access_nonce>")` (`utils.get_access_token`), DB'de sadece nonce; süresiz. Link `FRONTEND_URL/booking/<id>#<token>` (`get_booking_link`, token fragment'te). `access_nonce` boş değilse misafir rezervasyonu (`Transfer.isGuestBooking`).
 - **Misafir oturumu:** `guestSession(transferId, token)` (public, rate limit'li, geçersiz `ERR063`) `GUEST_SESSION_HOURS` (24) geçerli JWT (`session`), `customerId` (frontend misafiri bu id'li müşteri gibi gösterir) ve `isClaimed` (transfer müşterinin hesabında mı; sahibi giriş yapınca frontend ya detaya geçer ya "Hesabıma ekle" gösterir) verir: `scope: guest`, `tid`, nonce öneki `an`, `tv`. `authenticate` transferi ve nonce'u kontrol eder, `user.guest_transfer_id` set eder. `permission_required` misafir oturumunu **sadece `GUEST` içeren** resolver'lara alır (`ALL` yetmez): `transfer`, `vehicleOptions`, `updateTransfer`, `payTransfer`, `confirmTransfer`, `cancelTransfer`, mesaj uçları, `subscribe`, `renewBookingLink`, `sendConfirmCode`. Kapsam `get_transfers`/`get_transactions`/`check_messaging_access`/`check_guest_scope` ile tek transfer; abonelik sadece o transferin olaylarını iletir.
 - **Ödeme:** misafir oturumunda `/createPaymentLink`'e `success_url`/`cancel_url` = `FRONTEND_URL/booking/<id>` ve `stored_cards: false`. Kabul mailinin müşteri kopyasında `link` (booking linki), admin/operatör kopyasında yok.
-- **Ödeme kapalı bölge:** misafir `confirmTransfer` için önce `sendConfirmCode(transferId)` (kod `payer_email`'e, ödeme açıksa `ERR061`), sonra `codeSecret` + `code` (yoksa `ERR065`, yanlış `ERR004`, süresi geçmiş `ERR009`, transfer başına `GUEST_CODE_ATTEMPTS` deneme `ERR056`; `ADMIN_CODE` doluysa o da geçer, `codeSecret` yine bu transferin olmalı).
+- **Araç içinde ödeme (misafir):** misafir `confirmTransfer` için önce `sendConfirmCode(transferId)` (kod `payer_email`'e), sonra `codeSecret` + `code` (yoksa `ERR065`, yanlış `ERR004`, süresi geçmiş `ERR009`, transfer başına `GUEST_CODE_ATTEMPTS` deneme `ERR056`; `ADMIN_CODE` doluysa o da geçer, `codeSecret` yine bu transferin olmalı).
 - `renewBookingLink(id)` (GUEST, ADMIN, STAFF): yeni nonce, eski link ve oturumları `ERR063`. `claimTransfer(transferId, token)` (CUSTOMER, tam oturum): kendi e-postasıyla misafir olarak yapılmış transferi listesine alır (başkasınınki `ERR063`).
 - **Sahiplenme:** misafir e-postasında `getCode(isUser: false)` `ERR011` vermez; `createCustomer` (DRIVER olamaz, `ERR011`), `socialSignIn`, `resetPassword`, `createAdminUser` misafir kaydını devralır (`is_guest = false`, `token_version` artar → misafir oturumları biter). Davet de misafir e-postasına gönderilebilir.
 - **`User.token_version`:** her token'da `tv`; uyuşmazsa `ERR003`. `resetPassword` artırır (bütün oturumlar kapanır).
@@ -238,7 +238,7 @@ her saat (celery beat) ──► pickup_time'ı geçmiş PENDING ──► EXPIR
 | ERR030 | Geçersiz parametre |
 | ERR057, ERR058 | Yolcu telefonu / adı zorunlu (`payTransfer`, `updateTransfer`'da boşa çevirme) |
 | ERR056 | Çok fazla istek (rate limit, `quoteTransfer`) |
-| ERR031–ERR034, ERR042, ERR055, ERR060–ERR061 | Ödeme (ERR042: iade zaten tamamlandı, ERR055: state koşulsuz iadeye izin vermiyor veya ödeme kapalı, ERR060: state'te ödeme kapalı (`payTransfer`, `tipDriver`), ERR061: ödeme açık, `confirmTransfer` kullanılamaz) |
+| ERR031–ERR034, ERR042, ERR055, ERR060–ERR061 | Ödeme (ERR042: iade zaten tamamlandı, ERR055: state koşulsuz iadeye izin vermiyor veya ödeme kapalı, ERR060: state'te ödeme kapalı (`payTransfer`, `tipDriver`), ERR061: artık kullanılmıyor (eskiden ödeme açıkken `confirmTransfer`)) |
 | ERR036–ERR038 | State |
 | ERR039–ERR041 | City, district (ERR039: city bulunamadı, ERR040/041: kullanımda) |
 | ERR062–ERR065 | Hesapsız rezervasyon (ERR062: e-posta personel/sürücü hesabının, giriş gerekli; ERR063: booking linki/oturumu geçersiz; ERR064: e-postanın açık misafir rezervasyonu çok; ERR065: misafir onayında kod gerekli) |
