@@ -82,17 +82,18 @@ def get_transaction(transfer, category, order_amount, **kwargs):
 
 # Payment
 
-async def get_payment_link(transfer, guest=False):
+async def get_payment_link(transfer, guest=False, return_transfer=None):
     """
-    Payment link for transfer.price (customer_price + cancel_price).
+    Payment link for transfer.price (customer_price + cancel_price -
+    discount_amount), plus the return transfer's price of a round trip.
     Any previous link is expired first, so only the latest choice is payable.
     guest (a guest session pays): the payment returns to the booking page
     (no token in the url) and no stored cards, the email is not verified.
     """
     await expire_payment_link(transfer)
-    transaction = get_transaction(transfer, Category.PAYMENT, transfer.price)
-    # price is a property: get_dict only has customer_price/cancel_price
-    transfer_data = {**utils.get_dict(transfer), 'price': transfer.price}
+    price = utils.get_round_trip_price(transfer, return_transfer)
+    transaction = get_transaction(transfer, Category.PAYMENT, price)
+    transfer_data = {**utils.get_dict(transfer), 'price': price}
     data = {
         'psp': transfer.state.psp.lower(),
         'transfer': transfer_data,
@@ -109,7 +110,7 @@ async def get_payment_link(transfer, guest=False):
     transfer.psp_data['payment_link'] = response['payment_link']
     expire_time = response['link_expire_time']
     transfer.psp_data['payment_link_expire_time'] = expire_time
-    transfer.psp_data['order_amount'] = str(transfer.price)
+    transfer.psp_data['order_amount'] = str(price)
 
 
 async def expire_payment_link(transfer, link_type='payment'):
@@ -153,6 +154,7 @@ async def process_payment_return(data):
             transfer.status
         )
         return
+    return_transfer = await accept_return_transfer(transfer)
     amount = Decimal(transfer.psp_data.get('order_amount', transfer.price))
     transaction = get_transaction(
         transfer, Category.PAYMENT, amount,
@@ -163,15 +165,35 @@ async def process_payment_return(data):
     args = (None, Action.PAYMENT_SUCCESS, customer_ids)
     await utils.broadcast(*args, **action_kwargs)
     body = gettext_noop('Transfer #%(id)s is paid and waiting for a driver')
-    await notify_transfer_accepted(transfer, body)
+    await notify_transfer_accepted(transfer, body, return_transfer=return_transfer)
 
 
-async def notify_transfer_accepted(transfer, body, sender_id=None):
+async def accept_return_transfer(transfer, **fields):
+    """
+    The PENDING return transfer of an outbound that became ACCEPTED becomes
+    ACCEPTED too (fields: also saved, e.g. is_offline_payment). Returns it,
+    None without a round trip.
+    """
+    returns = models.Transfer.objects.filter(return_of_id=transfer.pk)
+    return_transfer = await returns.afirst()
+    if not return_transfer:
+        return None
+    pending = returns.filter(status=Status.PENDING)
+    fields = {'status': Status.ACCEPTED, **fields}
+    if await pending.aupdate(updated_at=timezone.now(), **fields):
+        for field, value in fields.items():
+            setattr(return_transfer, field, value)
+    return return_transfer
+
+
+async def notify_transfer_accepted(
+    transfer, body, sender_id=None, return_transfer=None
+):
     """
     A transfer became ACCEPTED (paid, or confirmed without payment):
     ADMIN/STAFF and its operator get body, the customer its own text; the
     TRANSFER_ACCEPTED event's rules pick the channels (transfer_accepted
-    email). Needs customer.
+    email, with the return transfer of a round trip). Needs customer.
     """
     admin_ids = await utils.get_admin_ids()
     receiver_ids = list((admin_ids | {transfer.operator_id}) - {None})
@@ -179,7 +201,7 @@ async def notify_transfer_accepted(transfer, body, sender_id=None):
     email_data = {
         'action': 'transfer_accepted',
         'subject': subject,
-        'transfer': utils.get_email_transfer(transfer),
+        'transfer': utils.get_email_transfer(transfer, return_transfer),
     }
     event = enums.NotificationEventCode.TRANSFER_ACCEPTED
     await utils.notify_users(
@@ -192,7 +214,6 @@ async def notify_transfer_accepted(transfer, body, sender_id=None):
         email_data=email_data,
         event=event
     )
-    # The customer's copy (a guest booking's email carries the link)
     await utils.notify_users(
         [transfer.customer_id],
         gettext_noop('Transfer Confirmed'),
@@ -205,6 +226,8 @@ async def notify_transfer_accepted(transfer, body, sender_id=None):
     )
     args = (sender_id, Action.TRANSFER_ACCEPTED, receiver_ids)
     await utils.broadcast(*args, transfer_id=str(transfer.id))
+    if return_transfer:
+        await utils.broadcast(*args, transfer_id=str(return_transfer.id))
 
 
 # Tip
@@ -333,10 +356,10 @@ def send_refund(refund):
 
 
 @s2a
-def create_refund(transaction_id, amount, note, kept=ZERO):
+def create_refund(transaction_id, amount, note, kept=ZERO, limit=None):
     """
-    amount None: all refundable except kept. Returns (refund, error), refund
-    is None when nothing is left to refund and amount was None.
+    amount None: all refundable except kept, at most limit. Returns (refund,
+    error), refund is None when nothing is left to refund and amount was None.
     """
     with db_transaction.atomic():
         transactions = models.Transaction.objects.select_for_update(
@@ -348,6 +371,8 @@ def create_refund(transaction_id, amount, note, kept=ZERO):
         refundable = parent.order_amount - get_refunded_amount(parent)
         if amount is None:
             amount = refundable - kept
+            if limit is not None:
+                amount = min(amount, limit)
             if amount <= ZERO:
                 return None, None
         amount = amount.quantize(ZERO)
@@ -371,7 +396,6 @@ def resend_refund(refund_id):
         refund = refunds.select_related('parent', 'transfer').get(
             pk=refund_id
         )
-        # A retry waiting for the lock finds it already completed
         retryable = refund.status != TransactionStatus.COMPLETED
         assert retryable, dumps({'code': 'ERR042'})
         return refund, send_refund(refund)
@@ -396,7 +420,6 @@ async def refund_transaction(transaction, amount=None, note=''):
     failed (retry with retry_refund).
     """
     refund, _ = await create_refund(transaction.id, amount, note)
-    # amount None and nothing left to refund
     assert refund, dumps({'code': 'ERR032'})
     await notify_refund(refund)
     return refund
@@ -424,14 +447,18 @@ def get_penalty_rate(transfer, cancel_time, waive_penalty=False):
     return penalty_rate
 
 
-async def refund_cancelled_transfer(user, transfer, cancel_time):
+async def refund_cancelled_transfer(
+    user, transfer, cancel_time, return_transfer=None
+):
     """
-    Refunds the transfer payment, if paid. A failed refund stays PENDING,
+    Refunds the transfer payment, if paid (a round trip's payment covers its
+    return transfer, cancelled with it). A failed refund stays PENDING,
     the cancellation still goes through.
     - OPERATOR/ADMIN/STAFF cancellation: everything is refunded.
     - Customer with the cancellation protection (cancel_price > 0): any
-      time, customer_price is refunded, cancel_price is kept.
-    - Customer, standard: the state's penalty share is kept.
+      time, the price is refunded, the cancel_prices are kept.
+    - Customer, standard: the state's penalty share (by the outbound pickup
+      time) is kept.
     """
     payments = transfer.transactions.filter(category=Category.PAYMENT)
     payment = await payments.afirst()
@@ -441,12 +468,34 @@ async def refund_cancelled_transfer(user, transfer, cancel_time):
     if waive_penalty:
         kept = ZERO
     elif transfer.has_unconditional_refund:
-        kept = min(transfer.cancel_price, payment.order_amount)
+        cancel_price = transfer.cancel_price
+        if return_transfer:
+            cancel_price += return_transfer.cancel_price
+        kept = min(cancel_price, payment.order_amount)
     else:
         penalty_rate = get_penalty_rate(transfer, cancel_time)
         kept = (payment.order_amount * penalty_rate).quantize(ZERO)
     args = (payment.id, None, 'CANCELLED', kept)
     refund, _ = await create_refund(*args)
+    if refund:
+        await notify_refund(refund)
+    return refund
+
+
+async def refund_return_transfer(return_transfer):
+    """
+    A return transfer cancelled alone (by OPERATOR/ADMIN/STAFF once its
+    outbound can't be cancelled): its price is refunded from the round
+    trip's payment, without a penalty.
+    """
+    payments = models.Transaction.objects.filter(
+        transfer_id=return_transfer.return_of_id, category=Category.PAYMENT
+    )
+    payment = await payments.afirst()
+    if not payment or not return_transfer.price:
+        return None
+    args = (payment.id, None, 'CANCELLED')
+    refund, _ = await create_refund(*args, limit=return_transfer.price)
     if refund:
         await notify_refund(refund)
     return refund

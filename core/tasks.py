@@ -69,8 +69,6 @@ def send_telegram(user_id, chat_id, text, link=None, button=None):
 
 @shared_task
 def send_notification(receiver_ids, title, body, action=None, data=None):
-    # For sync callers (celery beat, other tasks). Async resolvers must await
-    # utils.create_notifications directly instead of calling this task.
     args = (receiver_ids, title, body, action, data)
     created = a2s(utils.create_notifications)(*args)
     return [notification.id for notification in created]
@@ -78,8 +76,6 @@ def send_notification(receiver_ids, title, body, action=None, data=None):
 
 @shared_task
 def send_push(receiver_ids, title, body, data=None):
-    # Called by utils.create_notifications, data values must be strings.
-    # Inactive device tokens are removed (DELETE_INACTIVE_DEVICES).
     if not settings.FCM_ENABLED:
         return 0
     devices = FCMDevice.objects.filter(user_id__in=receiver_ids, active=True)
@@ -165,27 +161,33 @@ async def check_transfers_expiring():
     """
     PENDING (unpaid) transfers whose pickup time has passed, and guest
     bookings (without an account) unpaid for GUEST_PENDING_HOURS, become
-    EXPIRED and their payment links are expired. Returns the expired ids.
+    EXPIRED (with the return transfer of a round trip) and their payment
+    links are expired. Returns the expired ids.
     """
     now = timezone.now()
     guest_deadline = now - timedelta(hours=settings.GUEST_PENDING_HOURS)
     stale_guest = Q(created_at__lte=guest_deadline) & ~Q(access_nonce='')
     transfers = models.Transfer.objects.filter(
-        Q(pickup_time__lte=now) | stale_guest, status=Status.PENDING
+        Q(pickup_time__lte=now) | stale_guest, status=Status.PENDING,
+        return_of__isnull=True
     )
     expired_ids = []
     async for transfer in transfers.only('id', 'psp_data'):
-        # Conditional update: a payment arriving meanwhile wins
         pending = models.Transfer.objects.filter(
             pk=transfer.pk, status=Status.PENDING
         )
         if not await pending.aupdate(status=Status.EXPIRED):
             continue
         expired_ids.append(transfer.pk)
+        returns = models.Transfer.objects.filter(
+            return_of_id=transfer.pk, status=Status.PENDING
+        )
+        return_ids = [pk async for pk in returns.values_list('pk', flat=True)]
+        if await returns.aupdate(status=Status.EXPIRED):
+            expired_ids.extend(return_ids)
         try:
             await psp.expire_payment_link(transfer)
         except Error:
-            # Logged by psp, the link expires on its own anyway
             continue
         await models.Transfer.objects.filter(pk=transfer.pk).aupdate(
             psp_data=transfer.psp_data

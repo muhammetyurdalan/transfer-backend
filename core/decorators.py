@@ -1,6 +1,7 @@
 from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
+from django.db.models import Q
 from functools import wraps
 from json import dumps
 from jwt import decode, DecodeError, ExpiredSignatureError
@@ -55,6 +56,11 @@ async def check_guest_session(user, decoded_token):
     valid = bool(nonce) and nonce[:8] == decoded_token.get('an')
     assert valid, dumps({'code': 'ERR063'})
     user.guest_transfer_id = transfer_id
+    trip = Transfer.objects.filter(
+        Q(return_of_id=transfer_id) | Q(return_transfer__id=transfer_id),
+        customer=user
+    ).values_list('pk', flat=True)
+    user.guest_transfer_ids = {transfer_id} | {str(pk) async for pk in trip}
 
 
 async def authenticate(info, expand=()):
@@ -81,7 +87,6 @@ async def authenticate(info, expand=()):
 
 
 async def get_optional_user(info):
-    # For public resolvers: the user when a token is sent, None otherwise
     if 'authorization' not in get_headers(info.context):
         return None
     return await authenticate(info)

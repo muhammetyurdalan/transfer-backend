@@ -118,7 +118,6 @@ async def sign_up(info, data, role):
         assert invitation, dumps({'code': 'ERR044'})
     user = await manager.filter(email=email).afirst()
     if user and user.is_guest:
-        # A guest's bookings are a customer's, it can't become a driver
         assert role == enums.Role.CUSTOMER, dumps({'code': 'ERR011'})
     taken = user and user.is_active and not user.is_guest
     assert not taken, dumps({'code': 'ERR011'})
@@ -296,7 +295,6 @@ class Mutation:
         assert user, dumps({'code': 'ERR010'})
         check_password(data.password, user)
         user.set_password(data.password)
-        # A guest proved its email; every session (a stolen one too) ends
         claim_guest(user)
         user.token_version += 1
         await user.asave()
@@ -381,7 +379,7 @@ class Subscription:
         root, info: Info
     ) -> AsyncGenerator[outputs.SubscriptionResponse, None]:
         user = info.context['user']
-        guest_transfer_id = utils.get_guest_transfer_id(user)
+        guest_transfer_ids = utils.get_guest_transfer_ids(user)
         ws = info.context['ws']
         group_id = utils.get_group_id(user.id)
         await ws.channel_layer.group_add(group_id, ws.channel_name)
@@ -391,9 +389,8 @@ class Subscription:
         async with ws_consumer as consumer:
             async for data in consumer:
                 response = outputs.SubscriptionResponse(**data['message'])
-                # The user group also gets the user's other transfers' events
-                if guest_transfer_id is not None and (
-                    response.transfer_id != guest_transfer_id
+                if guest_transfer_ids is not None and (
+                    response.transfer_id not in guest_transfer_ids
                 ):
                     continue
                 yield response

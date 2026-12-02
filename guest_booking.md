@@ -74,7 +74,7 @@ Create Transfer formu ─► Continue ─► Login sayfası
 
 | Katman | Nasıl alınır | Ne yapabilir |
 |---|---|---|
-| **Rezervasyon token'ı** | Oluşturmada ve mailde: `HMAC(SECRET_KEY, id:nonce)`, DB'de sadece nonce (mailde link yeniden üretilebilsin diye hash yerine) | `guestSession(transferId, token)` ile kısa ömürlü JWT'ye çevrilir (`scope: guest`, `transfer_id`). Sadece o transfer: görme, ödeme/onay, iptal, mesajlaşma, abonelik |
+| **Rezervasyon token'ı** | Oluşturmada ve mailde: `HMAC(SECRET_KEY, id:nonce)`, DB'de sadece nonce (mailde link yeniden üretilebilsin diye hash yerine) | `guestSession(transferId, token)` ile kısa ömürlü JWT'ye çevrilir (`scope: guest`, `transfer_id`). Sadece o transfer (gidiş-dönüşte diğer transferi de, `AGENTS.md` §4.0.2): görme, ödeme/onay, iptal, mesajlaşma, abonelik. Dönüş transferinin de kendi linki var; açık rezervasyon sınırı sadece gidişleri sayar |
 | **Cihazdaki misafir listesi** | Token'lar `localStorage`'da | "Bu cihazdaki rezervasyonlarım"; backend gerekmez |
 | **Tam oturum** | Şifre, sosyal giriş, e-posta kodu | Bütün geçmiş, profil, yeni rezervasyon |
 

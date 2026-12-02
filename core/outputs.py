@@ -573,6 +573,16 @@ class TransferFilter:
         return ~q if value else q
 
     @sbd.filter_field
+    def is_return(self, value: bool, prefix: str) -> Q:
+        """The return transfer of a round trip."""
+        return Q(**{f'{prefix}return_of__isnull': not value})
+
+    @sbd.filter_field
+    def has_return(self, value: bool, prefix: str) -> Q:
+        """The outbound transfer of a round trip."""
+        return Q(**{f'{prefix}return_transfer__isnull': not value})
+
+    @sbd.filter_field
     def has_rating(self, value: bool, prefix: str) -> Q:
         """The customer has rated the transfer."""
         return Q(**{f'{prefix}rating__isnull': not value})
@@ -725,8 +735,20 @@ class Transfer:
     status: Optional[enums.TransferStatus]
     currency: Optional[enums.Currency]
     price: Optional[Decimal] = sbd.field(
-        only=['customer_price', 'cancel_price'],
-        description='Paid total: customerPrice + cancelPrice'
+        only=['customer_price', 'cancel_price', 'discount_amount'],
+        description='Total of this transfer: customerPrice + cancelPrice - '
+        'discountAmount (a round trip is paid at once: plus its return '
+        "transfer's price)"
+    )
+    return_of_id: Optional[sb.ID] = sbd.field(
+        description='Return transfer of a round trip: its outbound transfer'
+    )
+    return_of: Optional['Transfer'] = sbd.field(
+        description='Return transfer of a round trip: its outbound transfer'
+    )
+    return_transfer: Optional['Transfer'] = sbd.field(
+        description='Outbound transfer of a round trip: its return transfer, '
+        'paid, confirmed and cancelled with it'
     )
     is_guest_booking: bool = sbd.field(
         only=['access_nonce'], description='Booked without an account'
@@ -735,6 +757,28 @@ class Transfer:
     cancellation_reason: Optional[Reason] = sbd.field(
         description="Predefined reason, description in the user's language"
     )
+
+    @sbd.field(
+        only=[
+            'return_of_id', 'customer_price', 'cancel_price',
+            'discount_amount', 'return_transfer__customer_price',
+            'return_transfer__cancel_price', 'return_transfer__discount_amount'
+        ],
+        select_related=['return_transfer'],
+        description='Price to show: null on a round trip\'s return transfer, '
+        'outbound + return on its outbound (paid at once), otherwise price'
+    )
+    def display_price(self) -> Optional[Decimal]:
+        if self.return_of_id:
+            return None
+        try:
+            return_transfer = self.return_transfer
+        except models.Transfer.DoesNotExist:
+            return self.price
+        if self.price is None or return_transfer.price is None:
+            return None
+        return self.price + return_transfer.price
+
     rating: Optional[TransferRating] = sbd.field(
         description="The customer's rating (COMPLETED transfers)"
     )
@@ -769,6 +813,19 @@ class VehicleOption:
     duration: int
     price: Decimal
     currency: enums.Currency
+    return_price: Optional[Decimal] = sb.field(
+        default=None, description='Round trip: the return transfer, per vehicle'
+    )
+    discount_amount: Optional[Decimal] = sb.field(
+        default=None,
+        description='Round trip: discount on the return (state '
+        'roundTripDiscountRate), per vehicle'
+    )
+    total_price: Optional[Decimal] = sb.field(
+        default=None,
+        description='Round trip: price + returnPrice - discountAmount, per '
+        'vehicle'
+    )
 
 
 @sb.type
@@ -782,6 +839,15 @@ class QuoteResponse:
     vehicle_options: List[VehicleOption]
     state: State = sb.field(
         description='State of the route: multiple vehicles and refund options'
+    )
+
+
+@sb.type
+class CheckDistrictsResponse:
+    success: bool = sb.field(description='At least one district is served')
+    state: Optional[State] = sb.field(
+        description='State of the route (pickup district\'s, else dropoff\'s) '
+        'as createTransfer sets it: roundTripEnabled, roundTripDiscountRate'
     )
 
 
