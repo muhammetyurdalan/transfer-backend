@@ -1,6 +1,6 @@
 import asyncio
 from asgiref.sync import sync_to_async as s2a
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from django.apps import apps
 from django.conf import settings
@@ -4555,3 +4555,504 @@ class RatingTests(GraphQLTestCase):
         )
         rated = self.ok(loads(response.content), 'rateTransfer')
         self.assertEqual(rated['rating']['stars'], 5)
+
+
+ROUND_TRIP_FIELDS = '''
+  id status price displayPrice customerPrice cancelPrice discountAmount
+  returnOfId
+  pickupAddress dropoffAddress pickupDistrictId dropoffDistrictId pickupTime
+  operatorId stateId vehicleCategoryId vehicleCount distance duration
+  passengerCount isOfflinePayment flightNumber note
+'''
+CREATE_ROUND_TRIP = f'''
+mutation($data: CreateTransfer!) {{
+  createTransfer(data: $data) {{
+    transfer {{ {ROUND_TRIP_FIELDS} returnTransfer {{ {ROUND_TRIP_FIELDS} }} }}
+    vehicleOptions {{ vehicleCategory {{ id }} price returnPrice discountAmount totalPrice }}
+  }}
+}}
+'''
+ROUND_TRIP_TRANSFER = f'''
+query($id: ID!) {{
+  transfer(id: $id) {{
+    {ROUND_TRIP_FIELDS} returnOf {{ id }} returnTransfer {{ {ROUND_TRIP_FIELDS} }}
+  }}
+}}
+'''
+UPDATE_ROUND_TRIP = f'''
+mutation($data: UpdateTransfer!) {{
+  updateTransfer(data: $data) {{
+    transfer {{ {ROUND_TRIP_FIELDS} }}
+    vehicleOptions {{ price returnPrice discountAmount totalPrice }}
+  }}
+}}
+'''
+
+
+class RoundTripTests(GraphQLTestCase):
+    """Round trip: a return transfer paid and cancelled with its outbound."""
+
+    def setUp(self):
+        super().setUp()
+        models.State.objects.filter(pk=self.turkey.id).update(
+            round_trip_enabled=True, round_trip_discount_rate=Decimal('0.10')
+        )
+
+    def round_trip_data(self, hours=3, **kwargs):
+        data = self.transfer_data(**kwargs)
+        pickup = datetime.fromisoformat(data['pickupTime'])
+        data['returnTrip'] = {
+            'pickupTime': (pickup + timedelta(hours=hours)).isoformat(),
+            'flightNumber': 'TK123',
+        }
+        return data
+
+    async def create_round_trip(self, user=None, **kwargs):
+        data = self.round_trip_data(**kwargs)
+        result = await self.execute(
+            CREATE_ROUND_TRIP, {'data': data}, user or self.customer
+        )
+        return self.ok(result, 'createTransfer')
+
+    async def paid_round_trip(self, refund_option=None):
+        created = await self.create_round_trip()
+        transfer_id = created['transfer']['id']
+        data = {'id': transfer_id, 'vehicleCategoryId': str(self.sedan.id)}
+        if refund_option:
+            data['refundOption'] = refund_option
+        result = await self.execute(PAY_TRANSFER, {'data': data}, self.customer)
+        self.ok(result, 'payTransfer')
+        response = await self.psp_return({
+            'action': 'PAYMENT_RETURN', 'id': transfer_id, 'success': True,
+            'order_id': 'order_1'
+        })
+        self.assertEqual(response.status_code, 200)
+        return_id = created['transfer']['returnTransfer']['id']
+        return transfer_id, return_id
+
+    async def statuses(self, *ids):
+        transfers = models.Transfer.objects.filter(pk__in=ids)
+        return {str(t.pk): t.status async for t in transfers}
+
+    async def test_create_and_quote(self):
+        created = await self.create_round_trip(
+            vehicleCategoryId=str(self.sedan.id)
+        )
+        outbound = created['transfer']
+        back = outbound['returnTransfer']
+        # The reverse route with the same operator, state and choice
+        self.assertEqual(back['returnOfId'], outbound['id'])
+        self.assertEqual(back['pickupAddress'], outbound['dropoffAddress'])
+        self.assertEqual(back['dropoffAddress'], outbound['pickupAddress'])
+        self.assertEqual(back['pickupDistrictId'], outbound['dropoffDistrictId'])
+        self.assertEqual(back['dropoffDistrictId'], outbound['pickupDistrictId'])
+        self.assertEqual(back['operatorId'], outbound['operatorId'])
+        self.assertEqual(back['stateId'], outbound['stateId'])
+        self.assertEqual(back['vehicleCategoryId'], str(self.sedan.id))
+        self.assertEqual(back['distance'], outbound['distance'])
+        self.assertEqual(back['duration'], outbound['duration'])
+        self.assertEqual(back['flightNumber'], 'TK123')
+        self.assertEqual(back['status'], 'PENDING')
+        # 605.00 each, 10% off the return
+        self.assertEqual(Decimal(outbound['price']), Decimal('605.00'))
+        self.assertEqual(Decimal(outbound['discountAmount']), Decimal('0.00'))
+        self.assertEqual(Decimal(back['customerPrice']), Decimal('605.00'))
+        self.assertEqual(Decimal(back['discountAmount']), Decimal('60.50'))
+        self.assertEqual(Decimal(back['price']), Decimal('544.50'))
+        # Shown: the round trip's total on the outbound, nothing on the return
+        self.assertEqual(Decimal(outbound['displayPrice']), Decimal('1149.50'))
+        self.assertIsNone(back['displayPrice'])
+        result = await self.execute(
+            '''query { transfers(ordering: [{id: ASC}]) { transfers {
+              id displayPrice } } }''', None, self.customer
+        )
+        shown = {
+            t['id']: t['displayPrice']
+            for t in self.ok(result, 'transfers')['transfers']
+        }
+        self.assertEqual(Decimal(shown[outbound['id']]), Decimal('1149.50'))
+        self.assertIsNone(shown[back['id']])
+        result = await self.execute(
+            ROUND_TRIP_TRANSFER, {'id': outbound['id']}, self.customer
+        )
+        self.assertEqual(
+            Decimal(self.ok(result, 'transfer')['displayPrice']),
+            Decimal('1149.50')
+        )
+        single = (await self.create_transfer(
+            vehicleCategoryId=str(self.sedan.id)
+        ))['transfer']
+        result = await self.execute(
+            ROUND_TRIP_TRANSFER, {'id': single['id']}, self.customer
+        )
+        self.assertEqual(
+            Decimal(self.ok(result, 'transfer')['displayPrice']),
+            Decimal('605.00')
+        )
+        await models.Transfer.objects.filter(pk=single['id']).adelete()
+        sedan = next(
+            option for option in created['vehicleOptions']
+            if option['vehicleCategory']['id'] == str(self.sedan.id)
+        )
+        self.assertEqual(Decimal(sedan['returnPrice']), Decimal('605.00'))
+        self.assertEqual(Decimal(sedan['discountAmount']), Decimal('60.50'))
+        self.assertEqual(Decimal(sedan['totalPrice']), Decimal('1149.50'))
+        # The quote shows the same
+        data = {
+            key: value for key, value in self.transfer_data().items()
+            if key in (
+                'pickupDistrictName', 'dropoffDistrictName', 'distance',
+                'duration', 'passengerCount', 'luggageCount'
+            )
+        }
+        result = await self.execute(
+            QUOTE_TRANSFER, {'data': {**data, 'roundTrip': True}}
+        )
+        options = self.ok(result, 'quoteTransfer')['vehicleOptions']
+        self.assertEqual(options[0]['price'], sedan['price'])
+        result = await self.execute(
+            f'''query($data: QuoteTransfer!) {{ quoteTransfer(data: $data) {{
+              vehicleOptions {{ totalPrice discountAmount }} }} }}''',
+            {'data': {**data, 'roundTrip': True}}
+        )
+        option = self.ok(result, 'quoteTransfer')['vehicleOptions'][0]
+        self.assertEqual(Decimal(option['totalPrice']), Decimal('1149.50'))
+        # The return transfer is reached from both sides, filters
+        result = await self.execute(
+            ROUND_TRIP_TRANSFER, {'id': back['id']}, self.customer
+        )
+        self.assertEqual(self.ok(result, 'transfer')['returnOf']['id'], outbound['id'])
+        for filters, expected in (
+            ({'isReturn': True}, [back['id']]),
+            ({'hasReturn': True}, [outbound['id']]),
+            ({'isReturn': False}, [outbound['id']]),
+        ):
+            result = await self.execute(
+                TRANSFERS_FILTERED, {'filters': filters}, self.customer
+            )
+            ids = [t['id'] for t in self.ok(result, 'transfers')['transfers']]
+            self.assertEqual(ids, expected, filters)
+
+    async def test_return_before_outbound_end(self):
+        # The outbound ends after 50 minutes, the driver buffer is ignored
+        data = self.round_trip_data()
+        pickup = datetime.fromisoformat(data['pickupTime'])
+        for minutes, code in ((49, 'ERR070'), (50, None)):
+            data['returnTrip']['pickupTime'] = (
+                pickup + timedelta(minutes=minutes)
+            ).isoformat()
+            result = await self.execute(
+                CREATE_ROUND_TRIP, {'data': data}, self.customer
+            )
+            if code:
+                self.assertEqual(self.error_code(result), code)
+                self.assertEqual(await models.Transfer.objects.acount(), 0)
+            else:
+                self.ok(result, 'createTransfer')
+        self.assertEqual(await models.Transfer.objects.acount(), 2)
+
+    async def test_pay_once_for_both(self):
+        created = await self.create_round_trip()
+        outbound_id = created['transfer']['id']
+        return_id = created['transfer']['returnTransfer']['id']
+        data = {'id': return_id, 'vehicleCategoryId': str(self.sedan.id)}
+        result = await self.execute(PAY_TRANSFER, {'data': data}, self.customer)
+        self.assertEqual(self.error_code(result), 'ERR071')
+        data['id'] = outbound_id
+        result = await self.execute(PAY_TRANSFER, {'data': data}, self.customer)
+        self.ok(result, 'payTransfer')
+        _, payload = self.async_post.call_args.args
+        self.assertEqual(payload['transaction']['order_amount'], Decimal('1149.50'))
+        self.assertEqual(payload['transfer']['price'], Decimal('1149.50'))
+        back = await models.Transfer.objects.aget(pk=return_id)
+        self.assertEqual(back.vehicle_category_id, self.sedan.id)
+        self.assertEqual(back.price, Decimal('544.50'))
+        await self.psp_return({
+            'action': 'PAYMENT_RETURN', 'id': outbound_id, 'success': True,
+            'order_id': 'order_1'
+        })
+        statuses = await self.statuses(outbound_id, return_id)
+        self.assertEqual(statuses, {outbound_id: 'ACCEPTED', return_id: 'ACCEPTED'})
+        payments = models.Transaction.objects.filter(category='PAYMENT')
+        self.assertEqual(await payments.acount(), 1)
+        payment = await payments.afirst()
+        self.assertEqual(payment.transfer_id, int(outbound_id))
+        self.assertEqual(payment.order_amount, Decimal('1149.50'))
+        # One accepted email with the return transfer
+        accepted = [
+            call.kwargs['json'] for call in self.mail_post.call_args_list
+            if call.kwargs['json'].get('action') == 'transfer_accepted'
+        ]
+        self.assertTrue(accepted)
+        email_transfer = accepted[-1]['transfer']
+        self.assertEqual(str(email_transfer['return_transfer']['id']), return_id)
+        self.assertEqual(Decimal(email_transfer['price']), Decimal('1149.50'))
+
+    async def test_confirm_without_payment(self):
+        created = await self.create_round_trip()
+        outbound_id = created['transfer']['id']
+        return_id = created['transfer']['returnTransfer']['id']
+        data = {'id': return_id, 'vehicleCategoryId': str(self.sedan.id)}
+        result = await self.execute(CONFIRM_TRANSFER, {'data': data}, self.customer)
+        self.assertEqual(self.error_code(result), 'ERR071')
+        data['id'] = outbound_id
+        result = await self.execute(CONFIRM_TRANSFER, {'data': data}, self.customer)
+        self.assertTrue(self.ok(result, 'confirmTransfer')['isOfflinePayment'])
+        back = await models.Transfer.objects.aget(pk=return_id)
+        self.assertEqual(back.status, 'ACCEPTED')
+        self.assertTrue(back.is_offline_payment)
+        self.assertEqual(back.price, Decimal('544.50'))
+
+    async def test_protection_on_the_discounted_return(self):
+        await models.State.objects.filter(pk=self.turkey.id).aupdate(
+            allow_unconditional_refund=True, cancel_price_rate=Decimal('0.10'),
+            customer_imposed_hours=[72], customer_imposed_rates=['0.20']
+        )
+        outbound_id, return_id = await self.paid_round_trip('UNCONDITIONAL')
+        back = await models.Transfer.objects.aget(pk=return_id)
+        self.assertEqual(back.cancel_price, Decimal('54.45'))
+        self.assertEqual(back.price, Decimal('598.95'))
+        payment = await models.Transaction.objects.aget(category='PAYMENT')
+        self.assertEqual(payment.order_amount, Decimal('1264.45'))
+        # The customer cancels: both cancellation fees are kept
+        result = await self.execute(CANCEL_TRANSFER, {'id': outbound_id}, self.customer)
+        self.ok(result, 'cancelTransfer')
+        refund = await models.Transaction.objects.aget(category='REFUND')
+        self.assertEqual(refund.order_amount, Decimal('1149.50'))
+
+    async def test_cancel_with_the_outbound(self):
+        await models.State.objects.filter(pk=self.turkey.id).aupdate(
+            customer_imposed_hours=[72], customer_imposed_rates=['0.20']
+        )
+        outbound_id, return_id = await self.paid_round_trip()
+        result = await self.execute(CANCEL_TRANSFER, {'id': return_id}, self.customer)
+        self.assertEqual(self.error_code(result), 'ERR071')
+        # Not alone while the outbound can be cancelled, staff neither
+        result = await self.execute(CANCEL_TRANSFER, {'id': return_id}, self.operator)
+        self.assertEqual(self.error_code(result), 'ERR071')
+        self.mail_post.reset_mock()
+        result = await self.execute(CANCEL_TRANSFER, {'id': outbound_id}, self.customer)
+        self.assertEqual(self.ok(result, 'cancelTransfer')['status'], 'CANCELLED')
+        statuses = await self.statuses(outbound_id, return_id)
+        self.assertEqual(statuses, {outbound_id: 'CANCELLED', return_id: 'CANCELLED'})
+        back = await models.Transfer.objects.aget(pk=return_id)
+        self.assertEqual(back.cancellation_reason_text, 'Plans changed')
+        # One refund, the penalty by the outbound pickup time
+        refund = await models.Transaction.objects.aget(category='REFUND')
+        self.assertEqual(refund.order_amount, Decimal('919.60'))
+        operator_notification = await models.Notification.objects.filter(
+            user=self.operator, action='TRANSFER_CANCELLED'
+        ).alast()
+        self.assertIn('return', operator_notification.body)
+        cancelled = [
+            call.kwargs['json'] for call in self.mail_post.call_args_list
+            if call.kwargs['json'].get('action') == 'transfer_cancelled'
+        ]
+        self.assertEqual(
+            str(cancelled[0]['transfer']['return_transfer']['id']), return_id
+        )
+
+    async def test_pending_round_trip_is_withdrawn(self):
+        created = await self.create_round_trip()
+        outbound_id = created['transfer']['id']
+        return_id = created['transfer']['returnTransfer']['id']
+        result = await self.execute(CANCEL_TRANSFER, {'id': outbound_id}, self.customer)
+        self.ok(result, 'cancelTransfer')
+        statuses = await self.statuses(outbound_id, return_id)
+        self.assertEqual(statuses, {outbound_id: 'WITHDRAWN', return_id: 'WITHDRAWN'})
+        # Deleted with the outbound only
+        result = await self.execute(DELETE_TRANSFER, {'id': return_id}, self.customer)
+        self.assertEqual(self.error_code(result), 'ERR071')
+        result = await self.execute(DELETE_TRANSFER, {'id': outbound_id}, self.customer)
+        self.ok(result, 'deleteTransfer')
+        self.assertEqual(await models.Transfer.objects.acount(), 0)
+
+    async def test_staff_cancel_return_after_outbound_started(self):
+        outbound_id, return_id = await self.paid_round_trip()
+        await models.Transfer.objects.filter(pk=outbound_id).aupdate(
+            status='STARTED'
+        )
+        result = await self.execute(CANCEL_TRANSFER, {'id': return_id}, self.customer)
+        self.assertEqual(self.error_code(result), 'ERR071')
+        result = await self.execute(CANCEL_TRANSFER, {'id': return_id}, self.operator)
+        self.assertEqual(self.ok(result, 'cancelTransfer')['status'], 'CANCELLED')
+        statuses = await self.statuses(outbound_id, return_id)
+        self.assertEqual(statuses, {outbound_id: 'STARTED', return_id: 'CANCELLED'})
+        refund = await models.Transaction.objects.aget(category='REFUND')
+        self.assertEqual(refund.order_amount, Decimal('544.50'))
+
+    async def test_update(self):
+        created = await self.create_round_trip(
+            vehicleCategoryId=str(self.sedan.id)
+        )
+        outbound = created['transfer']
+        return_id = outbound['returnTransfer']['id']
+        # The return changes its time, flight and note only
+        data = {'id': return_id, 'passengerCount': 3}
+        result = await self.execute(UPDATE_ROUND_TRIP, {'data': data}, self.customer)
+        self.assertEqual(self.error_code(result), 'ERR071')
+        pickup = datetime.fromisoformat(outbound['pickupTime'])
+        data = {
+            'id': return_id, 'note': 'Late flight',
+            'pickupTime': (pickup + timedelta(minutes=10)).isoformat()
+        }
+        result = await self.execute(UPDATE_ROUND_TRIP, {'data': data}, self.customer)
+        self.assertEqual(self.error_code(result), 'ERR070')
+        data['pickupTime'] = (pickup + timedelta(hours=5)).isoformat()
+        result = await self.execute(UPDATE_ROUND_TRIP, {'data': data}, self.customer)
+        updated = self.ok(result, 'updateTransfer')
+        self.assertEqual(updated['transfer']['note'], 'Late flight')
+        self.assertEqual(
+            Decimal(updated['vehicleOptions'][0]['totalPrice']),
+            Decimal(updated['vehicleOptions'][0]['price']) * 2
+            - Decimal(updated['vehicleOptions'][0]['discountAmount'])
+        )
+        # The outbound's route change goes to the return, choices cleared
+        data = {'id': outbound['id'], 'distance': '50', 'passengerCount': 3}
+        result = await self.execute(UPDATE_ROUND_TRIP, {'data': data}, self.customer)
+        self.ok(result, 'updateTransfer')
+        back = await models.Transfer.objects.aget(pk=return_id)
+        self.assertEqual(back.distance, Decimal('50.00'))
+        self.assertEqual(back.passenger_count, 3)
+        self.assertIsNone(back.vehicle_category_id)
+        self.assertIsNone(back.price)
+        self.assertEqual(back.discount_amount, Decimal('0.00'))
+        # The outbound can't end after the return starts
+        data = {
+            'id': outbound['id'],
+            'pickupTime': (pickup + timedelta(hours=6)).isoformat()
+        }
+        result = await self.execute(UPDATE_ROUND_TRIP, {'data': data}, self.customer)
+        self.assertEqual(self.error_code(result), 'ERR070')
+        # ...unless the return moves with it in the same request
+        data['returnPickupTime'] = (pickup + timedelta(hours=8)).isoformat()
+        result = await self.execute(UPDATE_ROUND_TRIP, {'data': data}, self.customer)
+        self.ok(result, 'updateTransfer')
+        back = await models.Transfer.objects.aget(pk=return_id)
+        self.assertEqual(back.pickup_time, pickup + timedelta(hours=8))
+        data['returnPickupTime'] = (pickup + timedelta(hours=6)).isoformat()
+        result = await self.execute(UPDATE_ROUND_TRIP, {'data': data}, self.customer)
+        self.assertEqual(self.error_code(result), 'ERR070')
+        # Only on the outbound of a round trip
+        data = {'id': return_id, 'returnPickupTime': data['returnPickupTime']}
+        result = await self.execute(UPDATE_ROUND_TRIP, {'data': data}, self.customer)
+        self.assertEqual(self.error_code(result), 'ERR071')
+        single = await self.create_transfer()
+        data = {'id': single['transfer']['id'], 'returnPickupTime': data['returnPickupTime']}
+        result = await self.execute(UPDATE_ROUND_TRIP, {'data': data}, self.customer)
+        self.assertEqual(self.error_code(result), 'ERR030')
+
+    async def test_expire_with_the_outbound(self):
+        created = await self.create_round_trip()
+        outbound_id = created['transfer']['id']
+        return_id = created['transfer']['returnTransfer']['id']
+        await models.Transfer.objects.filter(pk=outbound_id).aupdate(
+            pickup_time=timezone.now() - timedelta(minutes=5)
+        )
+        expired = await tasks.check_transfers_expiring()
+        self.assertEqual(sorted(expired), sorted([int(outbound_id), int(return_id)]))
+        statuses = await self.statuses(outbound_id, return_id)
+        self.assertEqual(statuses, {outbound_id: 'EXPIRED', return_id: 'EXPIRED'})
+
+    async def test_state_discount_rate(self):
+        await models.State.objects.filter(pk=self.turkey.id).aupdate(psp='stripe')
+        data = {'id': str(self.turkey.id), 'roundTripDiscountRate': '1.5'}
+        result = await self.execute(UPDATE_STATE, {'data': data}, self.admin)
+        self.assertEqual(self.error_code(result), 'ERR030')
+        data['roundTripDiscountRate'] = '0.25'
+        result = await self.execute(
+            '''mutation($data: UpdateState!) {
+              updateState(data: $data) { roundTripDiscountRate } }''',
+            {'data': data}, self.admin
+        )
+        rate = self.ok(result, 'updateState')['roundTripDiscountRate']
+        self.assertEqual(Decimal(rate), Decimal('0.25'))
+
+    async def test_round_trip_disabled(self):
+        # Off in the state: no new round trip, no return prices in the quote
+        states = models.State.objects.filter(pk=self.turkey.id)
+        await states.aupdate(round_trip_enabled=False)
+        result = await self.execute(
+            CREATE_ROUND_TRIP, {'data': self.round_trip_data()}, self.customer
+        )
+        self.assertEqual(self.error_code(result), 'ERR072')
+        self.assertEqual(await models.Transfer.objects.acount(), 0)
+        data = {
+            key: value for key, value in self.transfer_data().items()
+            if key in (
+                'pickupDistrictName', 'dropoffDistrictName', 'distance',
+                'duration'
+            )
+        }
+        query = '''query($data: QuoteTransfer!) { quoteTransfer(data: $data) {
+          vehicleOptions { totalPrice } state { roundTripEnabled } } }'''
+        result = await self.execute(query, {'data': {**data, 'roundTrip': True}})
+        quote = self.ok(result, 'quoteTransfer')
+        self.assertFalse(quote['state']['roundTripEnabled'])
+        self.assertIsNone(quote['vehicleOptions'][0]['totalPrice'])
+        # The booking form reads the switch from checkDistricts
+        query = '''query($data: CheckDistricts!) { checkDistricts(data: $data) {
+          success state { id roundTripEnabled roundTripDiscountRate } } }'''
+        names = {
+            'pickupDistrictName': data['pickupDistrictName'],
+            'dropoffDistrictName': data['dropoffDistrictName'],
+        }
+        result = await self.execute(query, {'data': names})
+        checked = self.ok(result, 'checkDistricts')
+        self.assertTrue(checked['success'])
+        self.assertEqual(checked['state']['id'], str(self.turkey.id))
+        self.assertFalse(checked['state']['roundTripEnabled'])
+        result = await self.execute(query, {'data': {
+            'pickupDistrictName': 'Nowhere', 'dropoffDistrictName': 'Nowhere'
+        }})
+        self.assertEqual(
+            self.ok(result, 'checkDistricts'),
+            {'success': False, 'state': None}
+        )
+        # Staff switch it on; a booked round trip stays after switching off
+        await models.State.objects.filter(pk=self.turkey.id).aupdate(psp='stripe')
+        result = await self.execute(
+            '''mutation($data: UpdateState!) {
+              updateState(data: $data) { roundTripEnabled } }''',
+            {'data': {'id': str(self.turkey.id), 'roundTripEnabled': True}},
+            self.staff
+        )
+        self.assertTrue(self.ok(result, 'updateState')['roundTripEnabled'])
+        created = await self.create_round_trip()
+        await states.aupdate(round_trip_enabled=False)
+        transfer_id = created['transfer']['id']
+        data = {'id': transfer_id, 'vehicleCategoryId': str(self.sedan.id)}
+        result = await self.execute(PAY_TRANSFER, {'data': data}, self.customer)
+        self.ok(result, 'payTransfer')
+
+    async def test_guest_round_trip(self):
+        cache.clear()
+        self.addCleanup(cache.clear)
+        contact = {
+            'firstName': 'Grace', 'lastName': 'Hopper',
+            'email': 'grace@example.com', 'phone': '+905559998877',
+            'acceptTerms': True
+        }
+        query = '''
+        mutation($data: CreateTransfer!, $contact: GuestContact!) {
+          createGuestTransfer(data: $data, contact: $contact) {
+            transfer { id returnTransfer { id isGuestBooking } }
+            vehicleOptions { totalPrice } session
+          }
+        }'''
+        variables = {'data': self.round_trip_data(), 'contact': contact}
+        booking = self.ok(await self.execute(query, variables), 'createGuestTransfer')
+        back = booking['transfer']['returnTransfer']
+        self.assertTrue(back['isGuestBooking'])
+        self.assertIsNotNone(booking['vehicleOptions'][0]['totalPrice'])
+        # The session reaches the return transfer too
+        body = dumps({'query': ROUND_TRIP_TRANSFER, 'variables': {'id': back['id']}})
+        response = await self.async_client.post(
+            URL, body, content_type='application/json',
+            headers={'authorization': booking['session']}
+        )
+        self.assertEqual(self.ok(loads(response.content), 'transfer')['id'], back['id'])
+        # A round trip is one open booking (GUEST_OPEN_BOOKINGS 2)
+        self.ok(await self.execute(query, variables), 'createGuestTransfer')
+        result = await self.execute(query, variables)
+        self.assertEqual(self.error_code(result), 'ERR064')

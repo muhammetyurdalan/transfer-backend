@@ -53,6 +53,16 @@ class State(models.Model):
         help_text='Share (0-1) of the price paid for the cancellation '
         'protection (Transfer.cancel_price)'
     )
+    round_trip_enabled = models.BooleanField(
+        default=False,
+        help_text='Customers may book a return transfer with the transfer '
+        '(round trip)'
+    )
+    round_trip_discount_rate = models.DecimalField(
+        max_digits=5, decimal_places=4, default=ZERO,
+        help_text='Discount (0-1) on the return transfer of a round trip '
+        '(Transfer.discount_amount)'
+    )
 
     class Meta:
         ordering = ['name']
@@ -474,6 +484,19 @@ class Transfer(models.Model):
         choices=enums.Currency.choices,
         blank=True, null=True
     )
+    discount_amount = models.DecimalField(
+        **DECIMAL_10, default=ZERO,
+        help_text='Round trip discount of a return transfer, deducted from '
+        'the price'
+    )
+    return_of = models.OneToOneField(
+        'self',
+        related_name='return_transfer',
+        on_delete=models.CASCADE,
+        blank=True, null=True,
+        help_text='Return transfer of a round trip: its outbound transfer. '
+        'Paid, confirmed and cancelled with it'
+    )
     is_offline_payment = models.BooleanField(
         default=False,
         help_text='Confirmed without an online payment (State.payment_enabled '
@@ -529,10 +552,13 @@ class Transfer(models.Model):
 
     @property
     def price(self):
-        """Paid total: customer_price + cancel_price (None before a choice)."""
+        """
+        Total of this transfer: customer_price + cancel_price -
+        discount_amount (None before a choice).
+        """
         if self.customer_price is None:
             return None
-        return self.customer_price + self.cancel_price
+        return self.customer_price + self.cancel_price - self.discount_amount
 
     @property
     def has_unconditional_refund(self):

@@ -7,6 +7,7 @@ CUSTOMER (User.is_guest) without a session: its booking link token
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
+from django.db.models import Q
 from django.utils import timezone
 from django.utils.translation import activate
 from json import dumps
@@ -79,15 +80,19 @@ async def get_guest_customer(first_name, last_name, email, phone, language):
 async def check_open_bookings(customer):
     """At most GUEST_OPEN_BOOKINGS unpaid guest bookings per email (ERR064)."""
     open_bookings = models.Transfer.objects.filter(
-        customer=customer, status=Status.PENDING
+        customer=customer, status=Status.PENDING, return_of__isnull=True
     ).exclude(access_nonce='')
     count = await open_bookings.acount()
     assert count < settings.GUEST_OPEN_BOOKINGS, dumps({'code': 'ERR064'})
 
 
-def start_guest_session(info, user, transfer):
-    """The rest of the request resolves as the transfer's guest session."""
+async def start_guest_session(info, user, transfer):
+    """
+    The rest of the request resolves as the transfer's guest session (with
+    the other transfer of its round trip).
+    """
     user.guest_transfer_id = str(transfer.pk)
+    user.guest_transfer_ids = await utils.get_round_trip_ids(transfer.pk)
     append_user(info.context, user)
     return utils.create_guest_token(user, transfer)
 
@@ -143,10 +148,11 @@ class Mutation:
         await check_open_bookings(customer)
         transfer.customer = customer
         transfer.is_claimed = claimed
-        await save_new_transfer(transfer, data)
-        session = start_guest_session(info, customer, transfer)
+        return_transfer = await save_new_transfer(transfer, data)
+        session = await start_guest_session(info, customer, transfer)
         activate(language)
-        vehicle_options = await get_vehicle_options(transfer)
+        round_trip = bool(return_transfer)
+        vehicle_options = await get_vehicle_options(transfer, round_trip)
         return outputs.GuestBookingResponse(
             transfer=transfer,
             vehicle_options=vehicle_options,
@@ -165,7 +171,7 @@ class Mutation:
         window = settings.GUEST_SESSION_RATE_WINDOW
         await check_rate_limit(info, 'guest_session', limit, window)
         transfer = await get_booking(transfer_id, token)
-        session = start_guest_session(info, transfer.customer, transfer)
+        session = await start_guest_session(info, transfer.customer, transfer)
         return outputs.GuestSession(
             session=session, transfer_id=transfer.pk,
             customer_id=transfer.customer_id, is_claimed=transfer.is_claimed
@@ -188,7 +194,7 @@ class Mutation:
         await transfer.asave(update_fields=['access_nonce', 'updated_at'])
         session = ''
         if utils.get_guest_transfer_id(user) is not None:
-            session = start_guest_session(info, user, transfer)
+            session = await start_guest_session(info, user, transfer)
         return outputs.GuestSession(
             session=session,
             transfer_id=transfer.pk,
@@ -214,6 +220,11 @@ class Mutation:
         if not transfer.is_claimed:
             transfer.is_claimed = True
             await transfer.asave(update_fields=['is_claimed', 'updated_at'])
+        trip = models.Transfer.objects.filter(
+            Q(return_of_id=transfer.pk) | Q(return_transfer__id=transfer.pk),
+            customer=user, is_claimed=False
+        )
+        await trip.aupdate(is_claimed=True, updated_at=timezone.now())
         activate(user.language)
         return transfer
 

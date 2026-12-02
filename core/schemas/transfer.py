@@ -1,5 +1,8 @@
+from asgiref.sync import sync_to_async as s2a
+from datetime import timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from django.conf import settings
+from django.db import transaction as db_transaction
 from django.db.models import Q
 from django.db.models.aggregates import Count
 from django.utils import timezone
@@ -44,7 +47,18 @@ EXTERNAL_DRIVER_FIELDS = [
 PRICE_FIELDS = ['driver_price', 'driver_price_currency']
 DRIVER_EDITABLE_STATUSES = [Status.ACCEPTED, Status.STARTED]
 SELECTION_FIELDS = ['vehicle_category_id', 'vehicle_count', 'refund_option']
-IGNORED_CREATE_FIELDS = [*DISTRICT_NAME_FIELDS, 'legs', *SELECTION_FIELDS]
+IGNORED_CREATE_FIELDS = [
+    *DISTRICT_NAME_FIELDS, 'legs', *SELECTION_FIELDS, 'return_trip'
+]
+RETURN_COPIED_FIELDS = [
+    'customer_id', 'operator_id', 'distance', 'duration', 'passenger_count',
+    'luggage_count', 'child_seat_count', 'needs_wheelchair', 'passenger_name',
+    'passenger_phone', 'vehicle_category_id', 'vehicle_count',
+    'customer_price', 'currency', 'is_claimed', 'payer_name', 'payer_email',
+    'payer_phone', 'terms_accepted_at'
+]
+RETURN_SWAPPED_FIELDS = ['address', 'latitude', 'longitude', 'district_id']
+RETURN_EDITABLE_FIELDS = {'pickup_time', 'flight_number', 'note'}
 PASSENGER_FIELDS = {
     'passenger_name': (100, 'ERR058'),
     'passenger_phone': (20, 'ERR057'),
@@ -79,24 +93,108 @@ def get_vehicle_categories(transfer):
     return manager.options_for(transfer, multiple), multiple
 
 
-async def get_vehicle_options(transfer):
+async def get_vehicle_options(transfer, round_trip=False):
     """
     Eligible vehicle categories, each priced for this route, with the number
     of vehicles of the category the transfer needs (always 1 unless the
-    state allows multiple vehicles).
+    state allows multiple vehicles). round_trip: the return transfer's
+    price, its discount (state round_trip_discount_rate) and the total, per
+    vehicle like price.
     """
     categories, _ = get_vehicle_categories(transfer)
-    return [
-        outputs.VehicleOption(
+    rate = get_discount_rate(transfer)
+    options = []
+    async for category in categories:
+        price = category.get_price(transfer.distance, transfer.duration)
+        option = outputs.VehicleOption(
             vehicle_category=category,
             count=category.count,
             distance=transfer.distance,
             duration=transfer.duration,
-            price=category.get_price(transfer.distance, transfer.duration),
+            price=price,
             currency=category.currency
         )
-        async for category in categories
-    ]
+        if round_trip:
+            discount = get_unit_discount(price, rate)
+            option.return_price = price
+            option.discount_amount = discount
+            option.total_price = price * 2 - discount
+        options.append(option)
+    return options
+
+
+async def get_return_transfer(transfer, statuses=None):
+    """The return transfer of a round trip's outbound transfer, or None."""
+    if not transfer.pk or transfer.return_of_id:
+        return None
+    transfers = models.Transfer.objects.filter(return_of_id=transfer.pk)
+    if statuses is not None:
+        transfers = transfers.filter(status__in=statuses)
+    return await transfers.afirst()
+
+
+def allows_round_trip(transfer):
+    """State round_trip_enabled (state loaded or None)."""
+    return bool(transfer.state_id and transfer.state.round_trip_enabled)
+
+
+def get_discount_rate(transfer):
+    """State round_trip_discount_rate (state loaded or None)."""
+    if not transfer.state_id:
+        return ZERO
+    return transfer.state.round_trip_discount_rate
+
+
+def get_unit_discount(unit_price, rate):
+    return (unit_price * rate).quantize(ZERO, ROUND_HALF_UP)
+
+
+def check_return_time(transfer, pickup_time):
+    """The return pickup is not before the outbound's end (no buffer)."""
+    end_time = transfer.pickup_time + timedelta(minutes=transfer.duration)
+    assert pickup_time >= end_time, dumps({'code': 'ERR070'})
+
+
+def sync_return_transfer(transfer, return_transfer):
+    """
+    The return transfer follows its outbound: the reverse route, the same
+    state, operator, needs, passenger and vehicle choice, discounted by the
+    state's round_trip_discount_rate (per vehicle), with the cancellation
+    protection if the outbound has it. Needs transfer.state.
+    """
+    for field in RETURN_COPIED_FIELDS:
+        setattr(return_transfer, field, getattr(transfer, field))
+    for field in RETURN_SWAPPED_FIELDS:
+        pickup = getattr(transfer, f'pickup_{field}')
+        dropoff = getattr(transfer, f'dropoff_{field}')
+        setattr(return_transfer, f'pickup_{field}', dropoff)
+        setattr(return_transfer, f'dropoff_{field}', pickup)
+    return_transfer.state = transfer.state if transfer.state_id else None
+    return_transfer.discount_amount = ZERO
+    return_transfer.cancel_price = ZERO
+    if transfer.customer_price is None:
+        return
+    count = transfer.vehicle_count
+    unit_price = transfer.customer_price / count
+    rate = get_discount_rate(transfer)
+    return_transfer.discount_amount = get_unit_discount(unit_price, rate) * count
+    if transfer.has_unconditional_refund:
+        unconditional = enums.RefundOption.UNCONDITIONAL
+        cancel_price = get_cancel_price(return_transfer, unconditional)
+        return_transfer.cancel_price = cancel_price
+
+
+def build_return_transfer(transfer, data):
+    """
+    A new return transfer (data: CreateReturnTrip) of a new outbound
+    transfer, a guest booking's has its own booking link.
+    """
+    return_transfer = models.Transfer()
+    utils.set_attributes(return_transfer, data, set_nulls=False)
+    if transfer.access_nonce:
+        return_transfer.access_nonce = utils.new_access_nonce()
+    sync_return_transfer(transfer, return_transfer)
+    return return_transfer
 
 
 @sb.type
@@ -141,7 +239,8 @@ class Query:
         user = info.context['user']
         transfer = await get_transfer(user, transfer_id, expand=['state'])
         activate(user.language)
-        return await get_vehicle_options(transfer)
+        round_trip = bool(await get_return_transfer(transfer))
+        return await get_vehicle_options(transfer, round_trip)
     
     @sbd.field(description='Public, rate limited per client IP (ERR056)')
     async def quote_transfer(
@@ -159,14 +258,15 @@ class Query:
         window = settings.QUOTE_RATE_WINDOW
         await check_rate_limit(info, 'quote', limit, window)
         transfer = models.Transfer()
-        ignored = DISTRICT_NAME_FIELDS
+        ignored = [*DISTRICT_NAME_FIELDS, 'round_trip']
         utils.set_attributes(transfer, data, ignored=ignored, set_nulls=False)
         check_transfer(transfer)
         if transfer.pickup_time:
             check_pickup_time(transfer.pickup_time)
         await set_districts(transfer, data)
         activate(language or enums.Language.EN)
-        vehicle_options = await get_vehicle_options(transfer)
+        round_trip = bool(data.round_trip) and allows_round_trip(transfer)
+        vehicle_options = await get_vehicle_options(transfer, round_trip)
         return outputs.QuoteResponse(
             vehicle_options=vehicle_options,
             state=transfer.state
@@ -176,10 +276,21 @@ class Query:
     async def check_districts(
         root, info: Info,
         data: inputs.CheckDistricts
-    ) -> outputs.SuccessResponse:
+    ) -> outputs.CheckDistrictsResponse:
+        """
+        Whether the route is served, with its state (the same as
+        createTransfer's, set_districts) for the booking form's options.
+        """
         pickup = await get_district(None, data, 'pickup')
         dropoff = await get_district(None, data, 'dropoff')
-        return outputs.SuccessResponse(success=bool(pickup or dropoff))
+        district = pickup or dropoff
+        state = None
+        if district:
+            states = models.State.objects.filter(pk=district['city__state_id'])
+            state = await states.afirst()
+        return outputs.CheckDistrictsResponse(
+            success=bool(district), state=state
+        )
 
     @sbd.field(description='OPERATOR, ADMIN, STAFF')
     @permission_required('OPERATOR', 'ADMIN', 'STAFF')
@@ -305,13 +416,19 @@ def check_legs(legs):
         assert valid, dumps({'code': 'ERR030'})
 
 
-async def set_legs(transfer, legs):
-    """Saves the legs, order defaults to the position in the list."""
+def get_legs(transfer, legs):
+    """Leg instances, order defaults to the position in the list."""
     instances = []
     for index, data in enumerate(legs or []):
         leg = models.Leg(transfer=transfer, order=index)
         utils.set_attributes(leg, data, set_nulls=False)
         instances.append(leg)
+    return instances
+
+
+async def set_legs(transfer, legs):
+    """Saves the legs, order defaults to the position in the list."""
+    instances = get_legs(transfer, legs)
     if instances:
         await models.Leg.objects.abulk_create(instances)
 
@@ -368,7 +485,11 @@ async def prepare_new_transfer(transfer, data):
     check_passenger(transfer)
     check_pickup_time(transfer.pickup_time)
     check_legs(data.legs)
+    if data.return_trip:
+        check_return_time(transfer, data.return_trip.pickup_time)
     await set_districts(transfer, data)
+    if data.return_trip:
+        assert allows_round_trip(transfer), dumps({'code': 'ERR072'})
     if data.vehicle_category_id:
         await set_vehicle_selection(
             transfer, data.vehicle_category_id, data.vehicle_count,
@@ -377,8 +498,26 @@ async def prepare_new_transfer(transfer, data):
 
 
 async def save_new_transfer(transfer, data):
-    await transfer.asave()
-    await set_legs(transfer, data.legs)
+    """
+    Saves a prepared transfer with its legs and, with data.return_trip, its
+    return transfer (one database transaction). Returns the return transfer.
+    """
+    return_transfer = None
+    if data.return_trip:
+        return_transfer = build_return_transfer(transfer, data.return_trip)
+
+    def save():
+        with db_transaction.atomic():
+            transfer.save()
+            legs = get_legs(transfer, data.legs)
+            if legs:
+                models.Leg.objects.bulk_create(legs)
+            if return_transfer:
+                return_transfer.return_of = transfer
+                return_transfer.save()
+
+    await s2a(save)()
+    return return_transfer
 
 
 async def check_confirm_code(transfer, data):
@@ -471,8 +610,8 @@ async def get_tip_driver(transfer, transfer_driver_id):
     return transfer_drivers[0].driver
 
 
-def get_cancelled_email(transfer, refund=None):
-    email_transfer = utils.get_email_transfer(transfer)
+def get_cancelled_email(transfer, refund=None, return_transfer=None):
+    email_transfer = utils.get_email_transfer(transfer, return_transfer)
     if refund:
         email_transfer['refund_amount'] = refund.order_amount
     return {
@@ -514,7 +653,8 @@ def get_cancel_price(transfer, refund_option):
     allowed = allowed and state.payment_enabled
     assert allowed, dumps({'code': 'ERR055'})
     rate = state.cancel_price_rate
-    return (transfer.customer_price * rate).quantize(ZERO, ROUND_HALF_UP)
+    price = transfer.customer_price - transfer.discount_amount
+    return (price * rate).quantize(ZERO, ROUND_HALF_UP)
 
 
 def get_payment_response(link, expire_time):
@@ -561,6 +701,26 @@ async def set_cancellation_reason(user, transfer, data):
     transfer.cancellation_reason = reason
 
 
+async def update_return_transfer(user, transfer, fields):
+    """
+    updateTransfer of a return transfer: only RETURN_EDITABLE_FIELDS (the
+    rest follows the outbound, ERR071). The options are the round trip's.
+    """
+    assert set(fields) <= RETURN_EDITABLE_FIELDS, dumps({'code': 'ERR071'})
+    outbounds = models.Transfer.objects.select_related('state')
+    outbound = await outbounds.aget(pk=transfer.return_of_id)
+    for field, value in fields.items():
+        setattr(transfer, field, value)
+    check_pickup_time(transfer.pickup_time)
+    check_return_time(outbound, transfer.pickup_time)
+    await transfer.asave()
+    activate(user.language)
+    return outputs.TransferResponse(
+        transfer=transfer,
+        vehicle_options=await get_vehicle_options(outbound, round_trip=True)
+    )
+
+
 @sb.type
 class Mutation:
     @sb.mutation(description='CUSTOMER, OPERATOR, ADMIN, STAFF')
@@ -572,7 +732,8 @@ class Mutation:
         """
         Creates a PENDING transfer and returns its vehicle options. A blank
         passenger name/phone is the customer's. With vehicleCategoryId the
-        choice and its price are saved (no payment link).
+        choice and its price are saved (no payment link). With returnTrip
+        the return transfer is created too (transfer.returnTransfer).
         """
         user = info.context['user']
         customer_id = user.id
@@ -586,9 +747,10 @@ class Mutation:
         utils.set_attributes(transfer, data, ignored=ignored, set_nulls=False)
         set_default_passenger(transfer, user)
         await prepare_new_transfer(transfer, data)
-        await save_new_transfer(transfer, data)
+        return_transfer = await save_new_transfer(transfer, data)
         activate(user.language)
-        vehicle_options = await get_vehicle_options(transfer)
+        round_trip = bool(return_transfer)
+        vehicle_options = await get_vehicle_options(transfer, round_trip)
         return outputs.TransferResponse(
             transfer=transfer,
             vehicle_options=vehicle_options
@@ -605,7 +767,11 @@ class Mutation:
         chosen vehicle category and expires its payment link, the customer
         chooses again. vehicleCategoryId saves a new choice (priced for the
         updated transfer, payTransfer rules) and expires the payment link.
-        Given legs replace all of the transfer's legs.
+        Given legs replace all of the transfer's legs. The return transfer
+        of a round trip follows its outbound; on its own only pickupTime
+        (ERR070), flightNumber and note change (others ERR071). On the
+        outbound returnPickupTime moves the return with it (no return:
+        ERR030).
         """
         user = info.context['user']
         expand = ['customer', 'state']
@@ -614,8 +780,18 @@ class Mutation:
             if value is not None
         }
         transfer = await get_transfer(user, data.id, EDITABLE_STATUSES, expand)
-        ignored = ['id', 'legs', *DISTRICT_NAME_FIELDS, *SELECTION_FIELDS]
+        if transfer.return_of_id:
+            return await update_return_transfer(user, transfer, fields)
+        return_transfer = await get_return_transfer(transfer)
+        ignored = [
+            'id', 'legs', 'return_pickup_time', *DISTRICT_NAME_FIELDS,
+            *SELECTION_FIELDS
+        ]
         utils.set_attributes(transfer, data, ignored=ignored, set_nulls=False)
+        if data.return_pickup_time:
+            assert return_transfer, dumps({'code': 'ERR030'})
+            check_pickup_time(data.return_pickup_time)
+            return_transfer.pickup_time = data.return_pickup_time
         check_transfer(transfer)
         check_passenger(transfer, required=[
             field for field in PASSENGER_FIELDS if field in fields
@@ -636,12 +812,18 @@ class Mutation:
             )
         if route_changed or legs_given or data.vehicle_category_id:
             await psp.expire_payment_link(transfer)
+        if return_transfer:
+            check_return_time(transfer, return_transfer.pickup_time)
+            sync_return_transfer(transfer, return_transfer)
         await transfer.asave()
+        if return_transfer:
+            await return_transfer.asave()
         if legs_given:
             await transfer.legs.all().adelete()
             await set_legs(transfer, data.legs)
         activate(user.language)
-        vehicle_options = await get_vehicle_options(transfer)
+        round_trip = bool(return_transfer)
+        vehicle_options = await get_vehicle_options(transfer, round_trip)
         return outputs.TransferResponse(
             transfer=transfer,
             vehicle_options=vehicle_options
@@ -663,10 +845,14 @@ class Mutation:
         cancelPrice). The transfer becomes ACCEPTED when the payment service
         reports a successful payment (psp-return), then operators are
         notified. ERR060 if the state turned payment off (confirmTransfer).
+        A round trip is paid at once on its outbound transfer (the link is
+        for both prices, the return gets the same choice), ERR071 on the
+        return transfer.
         """
         user = info.context['user']
         expand = ['customer', 'state']
         transfer = await get_transfer(user, data.id, EDITABLE_STATUSES, expand)
+        assert not transfer.return_of_id, dumps({'code': 'ERR071'})
         assert payment_enabled(transfer), dumps({'code': 'ERR060'})
         check_pickup_time(transfer.pickup_time)
         set_default_passenger(transfer, transfer.customer)
@@ -675,9 +861,14 @@ class Mutation:
             transfer, data.vehicle_category_id, data.vehicle_count,
             data.refund_option
         )
+        return_transfer = await get_return_transfer(transfer)
+        if return_transfer:
+            sync_return_transfer(transfer, return_transfer)
         guest = utils.get_guest_transfer_id(user) is not None
-        await psp.get_payment_link(transfer, guest=guest)
+        await psp.get_payment_link(transfer, guest, return_transfer)
         await transfer.asave()
+        if return_transfer:
+            await return_transfer.asave()
         return get_payment_response(
             transfer.psp_data['payment_link'],
             transfer.psp_data['payment_link_expire_time']
@@ -697,11 +888,12 @@ class Mutation:
         the transfer becomes ACCEPTED with isOfflinePayment (the fare is
         collected outside the app) and operators are notified like a paid one.
         A guest session needs the code of sendConfirmCode (codeSecret, code).
+        A round trip is confirmed on its outbound (ERR071 on the return).
         """
         user = info.context['user']
         expand = ['customer', 'state']
         transfer = await get_transfer(user, data.id, EDITABLE_STATUSES, expand)
-        # Cancellation protection is part of an online payment only
+        assert not transfer.return_of_id, dumps({'code': 'ERR071'})
         unconditional = data.refund_option == enums.RefundOption.UNCONDITIONAL
         assert not unconditional, dumps({'code': 'ERR055'})
         if utils.get_guest_transfer_id(user) is not None:
@@ -714,6 +906,10 @@ class Mutation:
             data.refund_option
         )
         await psp.expire_payment_link(transfer)
+        return_transfer = await get_return_transfer(transfer)
+        if return_transfer:
+            sync_return_transfer(transfer, return_transfer)
+            await return_transfer.asave()
         await transfer.asave()
         transfers = models.Transfer.objects.filter(
             pk=transfer.pk, status=Status.PENDING
@@ -725,11 +921,16 @@ class Mutation:
         assert updated, dumps({'code': 'ERR014'})
         transfer.status = Status.ACCEPTED
         transfer.is_offline_payment = True
+        return_transfer = await psp.accept_return_transfer(
+            transfer, is_offline_payment=True
+        )
         body = gettext_noop(
             'Transfer #%(id)s is confirmed without payment and waiting for a '
             'driver'
         )
-        await psp.notify_transfer_accepted(transfer, body, sender_id=user.id)
+        await psp.notify_transfer_accepted(
+            transfer, body, sender_id=user.id, return_transfer=return_transfer
+        )
         activate(user.language)
         return transfer
 
@@ -853,7 +1054,6 @@ class Mutation:
             transfer.completed_at = timezone.now()
         await transfer.asave()
         receiver_ids = await utils.get_receiver_ids(user.id, transfer)
-        # On completion the customer gets the rating request instead
         notified_ids = [
             receiver_id for receiver_id in receiver_ids
             if not (completed and receiver_id == transfer.customer_id)
@@ -885,11 +1085,28 @@ class Mutation:
         A reason is required: an active `reasons` item of the caller's
         category (customer PENDING: CUSTOMER_TERMINATION, customer ACCEPTED:
         CUSTOMER_CANCELLATION, others: OPERATOR_CANCELLATION) or a free text.
+        A round trip is cancelled on its outbound, its return transfer is
+        cancelled with it (one refund of the payment, the penalty by the
+        outbound pickup time). The return alone: ERR071, except for
+        OPERATOR/ADMIN/STAFF once the outbound can't be cancelled (started
+        or completed), then its price is refunded without a penalty.
         """
         user = info.context['user']
         expand = ['state']
         args = (user, data.id, CANCELLABLE_STATUSES, expand)
         transfer = await get_transfer(*args)
+        return_transfer = None
+        if transfer.return_of_id:
+            outbounds = models.Transfer.objects.filter(pk=transfer.return_of_id)
+            status = await outbounds.values_list('status', flat=True).afirst()
+            alone = (
+                user.role in utils.DISPATCH_ROLES
+                and status not in CANCELLABLE_STATUSES
+            )
+            assert alone, dumps({'code': 'ERR071'})
+        else:
+            args = (transfer, CANCELLABLE_STATUSES)
+            return_transfer = await get_return_transfer(*args)
         await set_cancellation_reason(user, transfer, data)
         cancel_time = timezone.now()
         refund = None
@@ -898,24 +1115,41 @@ class Mutation:
             transfer.status = Status.WITHDRAWN
             action = Action.TRANSFER_WITHDRAWN
         else:
-            args = (user, transfer, cancel_time)
-            refund = await psp.refund_cancelled_transfer(*args)
+            if transfer.return_of_id:
+                refund = await psp.refund_return_transfer(transfer)
+            else:
+                args = (user, transfer, cancel_time, return_transfer)
+                refund = await psp.refund_cancelled_transfer(*args)
             transfer.status = Status.CANCELLED
             action = Action.TRANSFER_CANCELLED
         await transfer.asave()
         receiver_ids = await utils.get_receiver_ids(user.id, transfer)
+        body = gettext_noop('Transfer #%(id)s was cancelled')
+        if return_transfer:
+            return_transfer.status = transfer.status
+            return_transfer.cancellation_reason = transfer.cancellation_reason
+            text = transfer.cancellation_reason_text
+            return_transfer.cancellation_reason_text = text
+            await return_transfer.asave()
+            args = (user.id, return_transfer)
+            receiver_ids |= await utils.get_receiver_ids(*args)
+            body = gettext_noop(
+                'Transfer #%(id)s and its return transfer were cancelled'
+            )
         await utils.notify_users(
             receiver_ids,
             gettext_noop('Transfer Cancelled'),
-            gettext_noop('Transfer #%(id)s was cancelled'),
+            body,
             action,
             transfer,
             sender_id=user.id,
-            email_data=get_cancelled_email(transfer, refund),
+            email_data=get_cancelled_email(transfer, refund, return_transfer),
             event=NotificationEventCode.TRANSFER_CANCELLED
         )
         args = (user.id, action, receiver_ids)
         await utils.broadcast(*args, transfer_id=str(transfer.id))
+        if return_transfer:
+            await utils.broadcast(*args, transfer_id=str(return_transfer.id))
         activate(user.language)
         return transfer
 
@@ -931,6 +1165,7 @@ class Mutation:
         """
         user = info.context['user']
         transfer = await get_transfer(user, id, DELETABLE_STATUSES)
+        assert not transfer.return_of_id, dumps({'code': 'ERR071'})
         await transfer.adelete()
         return outputs.SuccessResponse(success=True)
 

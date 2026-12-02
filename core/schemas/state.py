@@ -59,11 +59,11 @@ async def check_state(state):
     valid = valid and state.driver_buffer_minutes >= 0
     rate = state.cancel_price_rate
     valid = valid and rate is not None and ZERO <= rate <= 1
-    # An enabled protection must cost something: cancel_price 0 is standard
     valid = valid and (not state.allow_unconditional_refund or rate > ZERO)
+    discount_rate = state.round_trip_discount_rate
+    valid = valid and discount_rate is not None and ZERO <= discount_rate <= 1
     assert valid, dumps({'code': 'ERR030'})
     try:
-        # Saved rates are strings (DjangoJSONEncoder), new ones Decimal
         rates = [Decimal(str(rate)) for rate in state.customer_imposed_rates]
     except InvalidOperation:
         raise Error(dumps({'code': 'ERR030'}))
@@ -111,7 +111,6 @@ class Mutation:
         try:
             deleted, _ = await manager.filter(pk=id).adelete()
         except ProtectedError:
-            # Transfers use the state or its districts
             raise Error(dumps({'code': 'ERR037'}))
         assert deleted, dumps({'code': 'ERR036'})
         return outputs.SuccessResponse(success=True)

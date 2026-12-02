@@ -23,6 +23,7 @@ User = get_user_model()
 fernet = Fernet(settings.FERNET_KEY)
 channel_layer = get_channel_layer()
 SUBSCRIPTION_TYPE = 'subscription'
+ZERO = models.ZERO
 AUTHORIZED_ROLES = [enums.Role.ADMIN, enums.Role.STAFF, enums.Role.OPERATOR]
 
 
@@ -98,7 +99,6 @@ async def create_update_instances(items, model, parent, parent_id, update=False)
 
 
 def get_dict(instance):
-    # Model -> plain dict for external services (PSP), password excluded
     if not instance:
         return {}
     data = {}
@@ -193,8 +193,9 @@ async def get_messaging_receiver_ids(sender_id, transfer):
 
 def get_transfers(user, expand=()):
     transfers = models.Transfer.objects.select_related(*expand).all()
-    if (guest_transfer_id := get_guest_transfer_id(user)) is not None:
-        return transfers.filter(pk=guest_transfer_id, customer=user)
+    if get_guest_transfer_id(user) is not None:
+        ids = get_guest_transfer_ids(user)
+        return transfers.filter(pk__in=ids, customer=user)
     if user.role in STAFF_ROLES:
         return transfers
     if user.role == enums.Role.OPERATOR:
@@ -204,7 +205,6 @@ def get_transfers(user, expand=()):
             transfer_id=OuterRef('pk'), driver=user
         )
         return transfers.filter(Exists(assignments))
-    # Booked with the customer's email without signing in: hidden until claimed
     return transfers.filter(customer=user, is_claimed=True)
 
 
@@ -226,8 +226,9 @@ def get_transactions(user):
             output_field=DecimalField(**models.DECIMAL_10)
         )
     )
-    if (guest_transfer_id := get_guest_transfer_id(user)) is not None:
-        return transactions.filter(user=user, transfer_id=guest_transfer_id)
+    if get_guest_transfer_id(user) is not None:
+        ids = get_guest_transfer_ids(user)
+        return transactions.filter(user=user, transfer_id__in=ids)
     if user.role in STAFF_ROLES:
         return transactions
     if user.role == enums.Role.OPERATOR:
@@ -259,7 +260,6 @@ async def create_notifications(
     sender_id=None,
     push=True
 ):
-    # Guests (no account to sign in) get no in-app notifications or pushes
     receivers = User.objects.filter(
         id__in=receiver_ids, is_active=True, is_guest=False
     )
@@ -297,7 +297,6 @@ async def create_notifications(
 
 
 Channel = enums.NotificationChannelCode
-# Always active (can't be deactivated) and the only ones an event can require
 CORE_CHANNELS = (Channel.PUSH, Channel.EMAIL)
 
 
@@ -308,7 +307,7 @@ def is_channel_configured(code):
             settings.TELEGRAM_BOT_USERNAME and settings.TELEGRAM_MS_URL
         )
     if code == Channel.WHATSAPP:
-        return False  # No sender yet (needs the Meta business account)
+        return False
     return True
 
 
@@ -448,8 +447,32 @@ EMAIL_TRANSFER_FIELDS = (
 )
 
 
-def get_email_transfer(transfer):
-    return {field: getattr(transfer, field) for field in EMAIL_TRANSFER_FIELDS}
+RETURN_EMAIL_FIELDS = (
+    'id', 'pickup_time', 'pickup_address', 'dropoff_address',
+    'discount_amount'
+)
+
+
+def get_email_transfer(transfer, return_transfer=None):
+    """
+    With the return transfer of a round trip: price is the round trip's
+    total (one payment) and return_transfer has the return's details.
+    """
+    data = {field: getattr(transfer, field) for field in EMAIL_TRANSFER_FIELDS}
+    if return_transfer:
+        data['price'] = get_round_trip_price(transfer, return_transfer)
+        data['return_transfer'] = {
+            field: getattr(return_transfer, field)
+            for field in RETURN_EMAIL_FIELDS
+        }
+    return data
+
+
+def get_round_trip_price(transfer, return_transfer=None):
+    """Paid together: the transfer's price plus its return's."""
+    if transfer.price is None or not return_transfer:
+        return transfer.price
+    return transfer.price + (return_transfer.price or ZERO)
 
 
 async def send_email_to(receiver, email_data):
@@ -530,9 +553,29 @@ def get_guest_transfer_id(user):
     return getattr(user, 'guest_transfer_id', None)
 
 
-def check_guest_scope(user, transfer_id):
+def get_guest_transfer_ids(user):
+    """
+    Transfers of a guest session: its transfer and the other transfer of
+    its round trip (set when the session starts), None for a full session.
+    """
     guest_transfer_id = get_guest_transfer_id(user)
-    valid = guest_transfer_id is None or str(transfer_id) == guest_transfer_id
+    if guest_transfer_id is None:
+        return None
+    return getattr(user, 'guest_transfer_ids', None) or {guest_transfer_id}
+
+
+async def get_round_trip_ids(transfer_id):
+    """The transfer and its outbound or return transfer, as strings."""
+    transfers = models.Transfer.objects.filter(
+        Q(pk=transfer_id) | Q(return_of_id=transfer_id)
+        | Q(return_transfer__id=transfer_id)
+    ).values_list('pk', flat=True)
+    return {str(pk) async for pk in transfers}
+
+
+def check_guest_scope(user, transfer_id):
+    guest_transfer_ids = get_guest_transfer_ids(user)
+    valid = guest_transfer_ids is None or str(transfer_id) in guest_transfer_ids
     assert valid, dumps({'code': 'ERR001'})
 
 

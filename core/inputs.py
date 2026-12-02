@@ -192,6 +192,12 @@ class CreateState:
     cancel_price_rate: Optional[Decimal] = optional(
         '0-1, share of the price paid for the cancellation protection'
     )
+    round_trip_enabled: Optional[bool] = optional(
+        'default false: createTransfer returnTrip (round trip)'
+    )
+    round_trip_discount_rate: Optional[Decimal] = optional(
+        '0-1, default 0, discount on the return transfer of a round trip'
+    )
 
 
 @sb.input
@@ -216,6 +222,10 @@ class UpdateState:
         'needs cancelPriceRate > 0'
     )
     cancel_price_rate: Optional[Decimal] = optional('0-1')
+    round_trip_enabled: Optional[bool] = optional(
+        'off: no new round trips, booked ones are kept'
+    )
+    round_trip_discount_rate: Optional[Decimal] = optional('0-1')
 
 
 @sb.input
@@ -345,6 +355,19 @@ class CreateLeg:
 
 
 @sb.input
+class CreateReturnTrip:
+    """
+    The return transfer of a round trip: the reverse route with the same
+    vehicle, distance, duration and needs.
+    """
+    pickup_time: datetime = required(
+        "after the outbound transfer's end time (ERR070)"
+    )
+    flight_number: Optional[str] = optional('10 chars max')
+    note: Optional[str] = optional()
+
+
+@sb.input
 class CreateTransfer:
     pickup_address: str = required('255 chars max')
     pickup_latitude: Decimal = required('3.6')
@@ -381,6 +404,10 @@ class CreateTransfer:
     refund_option: Optional[enums.RefundOption] = optional(
         'with vehicleCategoryId, see PayTransfer'
     )
+    return_trip: Optional[CreateReturnTrip] = optional(
+        'round trip: the return transfer is created too, paid and cancelled '
+        'with this one, with the state\'s roundTripDiscountRate'
+    )
 
 
 @sb.input
@@ -405,6 +432,10 @@ class QuoteTransfer:
     luggage_count: Optional[int] = optional('default 0')
     child_seat_count: Optional[int] = optional('default 0')
     needs_wheelchair: Optional[bool] = optional('default false')
+    round_trip: Optional[bool] = optional(
+        'default false: the options have returnPrice, discountAmount and '
+        'totalPrice (only if the state has roundTripEnabled)'
+    )
 
 
 @sb.input   
@@ -437,6 +468,10 @@ class UpdateTransfer:
     needs_wheelchair: Optional[bool] = optional()
     passenger_name: Optional[str] = optional('100 chars max, not blank (ERR058)')
     passenger_phone: Optional[str] = optional('20 chars max, not blank (ERR057)')
+    return_pickup_time: Optional[datetime] = optional(
+        'outbound of a round trip: the return transfer\'s pickup time, saved '
+        'with the outbound (ERR070 checked after both change)'
+    )
     flight_number: Optional[str] = optional('10 chars max')
     note: Optional[str] = optional()
     legs: Optional[List[CreateLeg]] = optional(
