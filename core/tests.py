@@ -3458,6 +3458,29 @@ class SubscriptionTests(GraphQLTestCase):
         self.assertEqual(actions, ['NOTIFICATION', 'TRANSFER_ACCEPTED'])
         self.assertEqual(events[1]['transferId'], str(transfer.id))
 
+    async def test_customer_receives_transfer_accepted_event(self):
+        communicator = GraphQLWebsocketCommunicator(
+            application=application, path='/graphql',
+            connection_params={
+                'authorization': utils.create_token(self.customer.email)
+            }
+        )
+        await communicator.gql_init()
+        try:
+            stream = communicator.subscribe(SUBSCRIBE)
+            task = asyncio.create_task(anext(stream))
+            await asyncio.sleep(0.1)
+            transfer = await self.paid_transfer()
+            events = [(await asyncio.wait_for(task, 5)).data['subscribe']]
+            while events[-1]['action'] != 'TRANSFER_ACCEPTED':
+                event = await asyncio.wait_for(anext(stream), 5)
+                events.append(event.data['subscribe'])
+        finally:
+            await communicator.disconnect()
+        actions = [event['action'] for event in events]
+        self.assertEqual(actions[0], 'PAYMENT_SUCCESS')
+        self.assertEqual(events[-1]['transferId'], str(transfer.id))
+
     async def test_sender_receives_message_status_event(self):
         transfer = await self.assigned_transfer()
         data = {'transferId': str(transfer.id), 'message': 'Hi'}
