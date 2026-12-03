@@ -5079,3 +5079,228 @@ class RoundTripTests(GraphQLTestCase):
         self.ok(await self.execute(query, variables), 'createGuestTransfer')
         result = await self.execute(query, variables)
         self.assertEqual(self.error_code(result), 'ERR064')
+
+
+NAME_PLATE_FIELDS = '''
+id status namePlate namePlatePrice customerPrice price displayPrice currency
+returnTransfer { id namePlate namePlatePrice price }
+'''
+CREATE_NAME_PLATE = f'''
+mutation($data: CreateTransfer!) {{
+  createTransfer(data: $data) {{ transfer {{ {NAME_PLATE_FIELDS} }} }}
+}}
+'''
+UPDATE_NAME_PLATE = f'''
+mutation($data: UpdateTransfer!) {{
+  updateTransfer(data: $data) {{ transfer {{ {NAME_PLATE_FIELDS} }} }}
+}}
+'''
+
+
+class NamePlateTests(GraphQLTestCase):
+    """A name plate (airport pickup) adds the state's namePlatePrice."""
+
+    def setUp(self):
+        super().setUp()
+        models.State.objects.filter(pk=self.turkey.id).update(
+            name_plate_enabled=True, name_plate_price=Decimal('150.00'),
+            name_plate_currency='TRY'
+        )
+
+    async def create(self, **kwargs):
+        data = self.transfer_data(**kwargs)
+        return await self.execute(CREATE_NAME_PLATE, {'data': data}, self.customer)
+
+    async def test_state_defaults_and_update(self):
+        state = await models.State.objects.aget(pk=self.greece.id)
+        self.assertFalse(state.name_plate_enabled)
+        self.assertEqual(state.name_plate_price, Decimal('5.00'))
+        self.assertEqual(state.name_plate_currency, 'EUR')
+        data = {
+            'id': str(self.greece.id), 'psp': 'stripe',
+            'namePlateEnabled': True, 'namePlatePrice': '7.50',
+            'namePlateCurrency': 'USD'
+        }
+        query = '''mutation($data: UpdateState!) { updateState(data: $data) {
+          namePlateEnabled namePlatePrice namePlateCurrency } }'''
+        state = self.ok(await self.execute(query, {'data': data}, self.admin), 'updateState')
+        self.assertEqual(state, {
+            'namePlateEnabled': True, 'namePlatePrice': '7.50',
+            'namePlateCurrency': 'USD'
+        })
+        data = {'id': str(self.greece.id), 'namePlatePrice': '-1'}
+        result = await self.execute(query, {'data': data}, self.admin)
+        self.assertEqual(self.error_code(result), 'ERR030')
+
+    async def test_create_adds_price(self):
+        result = await self.create(
+            namePlate='  Ada Lovelace ', vehicleCategoryId=str(self.sedan.id)
+        )
+        transfer = self.ok(result, 'createTransfer')['transfer']
+        self.assertEqual(transfer['namePlate'], 'Ada Lovelace')
+        self.assertEqual(Decimal(transfer['namePlatePrice']), Decimal('150.00'))
+        total = Decimal(transfer['customerPrice']) + Decimal('150.00')
+        self.assertEqual(Decimal(transfer['price']), total)
+        self.assertEqual(Decimal(transfer['displayPrice']), total)
+        # The state's later price doesn't change it
+        await models.State.objects.filter(pk=self.turkey.id).aupdate(
+            name_plate_price=Decimal('200.00')
+        )
+        saved = await models.Transfer.objects.aget(pk=transfer['id'])
+        self.assertEqual(saved.name_plate_price, Decimal('150.00'))
+        self.assertEqual(saved.price, total)
+        # The payment link is for the total
+        data = {'id': transfer['id'], 'vehicleCategoryId': str(self.sedan.id)}
+        self.ok(await self.execute(PAY_TRANSFER, {'data': data}, self.customer), 'payTransfer')
+        saved = await models.Transfer.objects.aget(pk=transfer['id'])
+        self.assertEqual(Decimal(str(saved.psp_data['order_amount'])), total)
+
+    async def test_without_name_plate(self):
+        result = await self.create(namePlate='  ')
+        transfer = self.ok(result, 'createTransfer')['transfer']
+        self.assertEqual(transfer['namePlate'], '')
+        self.assertEqual(Decimal(transfer['namePlatePrice']), Decimal('0.00'))
+
+    async def test_invalid_creates_nothing(self):
+        cases = [({'namePlate': 'x' * 101}, 'ERR030')]
+        for extra, code in cases:
+            result = await self.create(**extra)
+            self.assertEqual(self.error_code(result), code, extra)
+        # State without name plates
+        await models.State.objects.filter(pk=self.turkey.id).aupdate(
+            name_plate_enabled=False
+        )
+        result = await self.create(namePlate='Ada')
+        self.assertEqual(self.error_code(result), 'ERR073')
+        # The vehicle's currency differs from the name plate's
+        await models.State.objects.filter(pk=self.turkey.id).aupdate(
+            name_plate_enabled=True, name_plate_currency='EUR'
+        )
+        result = await self.create(
+            namePlate='Ada', vehicleCategoryId=str(self.sedan.id)
+        )
+        self.assertEqual(self.error_code(result), 'ERR074')
+        self.assertEqual(await models.Transfer.objects.acount(), 0)
+
+    async def test_currency_checked_at_payment(self):
+        await models.State.objects.filter(pk=self.turkey.id).aupdate(
+            name_plate_currency='EUR'
+        )
+        transfer = self.ok(await self.create(namePlate='Ada'), 'createTransfer')['transfer']
+        data = {'id': transfer['id'], 'vehicleCategoryId': str(self.sedan.id)}
+        result = await self.execute(PAY_TRANSFER, {'data': data}, self.customer)
+        self.assertEqual(self.error_code(result), 'ERR074')
+
+    async def test_update(self):
+        created = self.ok(
+            await self.create(vehicleCategoryId=str(self.sedan.id)), 'createTransfer'
+        )['transfer']
+        id = created['id']
+        await models.Transfer.objects.filter(pk=id).aupdate(
+            psp_data={'psp': 'stripe', 'payment_link': 'https://pay/old'}
+        )
+        data = {'id': id, 'namePlate': 'Ada'}
+        result = await self.execute(UPDATE_NAME_PLATE, {'data': data}, self.customer)
+        transfer = self.ok(result, 'updateTransfer')['transfer']
+        self.assertEqual(transfer['namePlate'], 'Ada')
+        self.assertEqual(
+            Decimal(transfer['price']),
+            Decimal(created['price']) + Decimal('150.00')
+        )
+        self.assertIn('/expirePaymentLink', self.psp_paths())
+        # "" removes it
+        data = {'id': id, 'namePlate': ''}
+        result = await self.execute(UPDATE_NAME_PLATE, {'data': data}, self.customer)
+        transfer = self.ok(result, 'updateTransfer')['transfer']
+        self.assertEqual(transfer['namePlate'], '')
+        self.assertEqual(Decimal(transfer['price']), Decimal(created['price']))
+
+    async def test_moving_to_state_without_name_plates_drops_it(self):
+        created = self.ok(await self.create(namePlate='Ada'), 'createTransfer')['transfer']
+        data = {
+            'id': created['id'], 'pickupAddress': 'Glyfada',
+            'pickupDistrictName': 'Glyfada', 'dropoffDistrictName': 'Glyfada'
+        }
+        result = await self.execute(UPDATE_NAME_PLATE, {'data': data}, self.customer)
+        transfer = self.ok(result, 'updateTransfer')['transfer']
+        self.assertEqual(transfer['namePlate'], '')
+        self.assertEqual(Decimal(transfer['namePlatePrice']), Decimal('0.00'))
+
+    async def test_round_trip_return_has_none(self):
+        await models.State.objects.filter(pk=self.turkey.id).aupdate(
+            round_trip_enabled=True
+        )
+        data = self.transfer_data(
+            namePlate='Ada', vehicleCategoryId=str(self.sedan.id)
+        )
+        pickup = datetime.fromisoformat(data['pickupTime'])
+        data['returnTrip'] = {
+            'pickupTime': (pickup + timedelta(hours=3)).isoformat()
+        }
+        result = await self.execute(CREATE_NAME_PLATE, {'data': data}, self.customer)
+        transfer = self.ok(result, 'createTransfer')['transfer']
+        back = transfer['returnTransfer']
+        self.assertEqual(transfer['namePlate'], 'Ada')
+        self.assertEqual(back['namePlate'], '')
+        self.assertEqual(Decimal(back['namePlatePrice']), Decimal('0.00'))
+        self.assertEqual(
+            Decimal(transfer['displayPrice']),
+            Decimal(transfer['price']) + Decimal(back['price'])
+        )
+        # Not on the return transfer
+        data = {'id': back['id'], 'namePlate': 'Ada'}
+        result = await self.execute(UPDATE_NAME_PLATE, {'data': data}, self.customer)
+        self.assertEqual(self.error_code(result), 'ERR071')
+
+    async def test_update_name_plate_until_started(self):
+        query = '''mutation($data: UpdateNamePlate!) {
+          updateNamePlate(data: $data) { id namePlate namePlatePrice price } }'''
+        transfer = await self.paid_transfer(namePlate='Ada')
+        self.assertEqual(transfer.status, 'ACCEPTED')
+        data = {'id': str(transfer.id), 'namePlate': '  Ada Lovelace '}
+        result = self.ok(await self.execute(query, {'data': data}, self.customer), 'updateNamePlate')
+        self.assertEqual(result['namePlate'], 'Ada Lovelace')
+        self.assertEqual(Decimal(result['namePlatePrice']), Decimal('150.00'))
+        self.assertEqual(Decimal(result['price']), transfer.price)
+        # Staff too; the driver can't
+        data['namePlate'] = 'Ada L.'
+        self.ok(await self.execute(query, {'data': data}, self.operator), 'updateNamePlate')
+        result = await self.execute(query, {'data': data}, self.driver)
+        self.assertEqual(self.error_code(result), 'ERR001')
+        # Blank, too long
+        for text in ('  ', 'x' * 101):
+            result = await self.execute(
+                query, {'data': {**data, 'namePlate': text}}, self.customer
+            )
+            self.assertEqual(self.error_code(result), 'ERR030')
+        # Not after it starts
+        await models.Transfer.objects.filter(pk=transfer.id).aupdate(status='STARTED')
+        result = await self.execute(query, {'data': data}, self.customer)
+        self.assertEqual(self.error_code(result), 'ERR014')
+        # Without a name plate
+        other = await self.paid_transfer()
+        data = {'id': str(other.id), 'namePlate': 'Ada'}
+        result = await self.execute(query, {'data': data}, self.customer)
+        self.assertEqual(self.error_code(result), 'ERR030')
+
+    async def test_update_text_keeps_price(self):
+        created = self.ok(
+            await self.create(namePlate='Ada', vehicleCategoryId=str(self.sedan.id)),
+            'createTransfer'
+        )['transfer']
+        id = created['id']
+        await models.Transfer.objects.filter(pk=id).aupdate(
+            psp_data={'psp': 'stripe', 'payment_link': 'https://pay/old'}
+        )
+        # The state's price and switch changed since: the ordered one stays
+        await models.State.objects.filter(pk=self.turkey.id).aupdate(
+            name_plate_enabled=False, name_plate_price=Decimal('300.00')
+        )
+        data = {'id': id, 'namePlate': 'Ada Lovelace'}
+        result = await self.execute(UPDATE_NAME_PLATE, {'data': data}, self.customer)
+        transfer = self.ok(result, 'updateTransfer')['transfer']
+        self.assertEqual(transfer['namePlate'], 'Ada Lovelace')
+        self.assertEqual(Decimal(transfer['namePlatePrice']), Decimal('150.00'))
+        self.assertEqual(transfer['price'], created['price'])
+        # Same total: the payment link stays
+        self.assertNotIn('/expirePaymentLink', self.psp_paths())

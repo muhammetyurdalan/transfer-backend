@@ -198,6 +198,13 @@ class CreateState:
     round_trip_discount_rate: Optional[Decimal] = optional(
         '0-1, default 0, discount on the return transfer of a round trip'
     )
+    name_plate_enabled: Optional[bool] = optional(
+        'default false: createTransfer namePlate (airport pickups)'
+    )
+    name_plate_price: Optional[Decimal] = optional('>= 0, default 5.00')
+    name_plate_currency: Optional[enums.Currency] = optional(
+        'default EUR, offered only with vehicle categories of this currency'
+    )
 
 
 @sb.input
@@ -226,6 +233,13 @@ class UpdateState:
         'off: no new round trips, booked ones are kept'
     )
     round_trip_discount_rate: Optional[Decimal] = optional('0-1')
+    name_plate_enabled: Optional[bool] = optional(
+        'off: no new name plates, ordered ones are kept'
+    )
+    name_plate_price: Optional[Decimal] = optional(
+        '>= 0, for new name plates (ordered ones keep their price)'
+    )
+    name_plate_currency: Optional[enums.Currency] = optional()
 
 
 @sb.input
@@ -404,6 +418,11 @@ class CreateTransfer:
     refund_option: Optional[enums.RefundOption] = optional(
         'with vehicleCategoryId, see PayTransfer'
     )
+    name_plate: Optional[str] = optional(
+        '100 chars max, the name plate text (airport pickup, checked by the '
+        "client). Adds the state's namePlatePrice to the price (state off "
+        'ERR073, other currency than the vehicle ERR074). Outbound only'
+    )
     return_trip: Optional[CreateReturnTrip] = optional(
         'round trip: the return transfer is created too, paid and cancelled '
         'with this one, with the state\'s roundTripDiscountRate'
@@ -477,6 +496,9 @@ class UpdateTransfer:
     legs: Optional[List[CreateLeg]] = optional(
         'replaces all legs (stops), [] removes them; counts as a route change'
     )
+    name_plate: Optional[str] = optional(
+        'see CreateTransfer, "" removes it; expires the payment link'
+    )
     vehicle_category_id: Optional[sb.ID] = optional(
         'new vehicle choice (one of the vehicle options after this update, '
         'ERR025), saved with its price; expires the payment link'
@@ -487,6 +509,12 @@ class UpdateTransfer:
     refund_option: Optional[enums.RefundOption] = optional(
         'with vehicleCategoryId, see PayTransfer'
     )
+
+
+@sb.input
+class UpdateNamePlate:
+    id: sb.ID
+    name_plate: str = required('100 chars max, not blank')
 
 
 @sb.input

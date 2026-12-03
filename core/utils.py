@@ -443,7 +443,7 @@ async def send_telegram_to(receiver, title, body, link=None):
 
 EMAIL_TRANSFER_FIELDS = (
     'id', 'pickup_time', 'pickup_address', 'dropoff_address', 'price',
-    'currency'
+    'currency', 'name_plate'
 )
 
 

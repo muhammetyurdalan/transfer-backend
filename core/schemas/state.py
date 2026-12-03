@@ -62,6 +62,8 @@ async def check_state(state):
     valid = valid and (not state.allow_unconditional_refund or rate > ZERO)
     discount_rate = state.round_trip_discount_rate
     valid = valid and discount_rate is not None and ZERO <= discount_rate <= 1
+    plate_price = state.name_plate_price
+    valid = valid and plate_price is not None and plate_price >= ZERO
     assert valid, dumps({'code': 'ERR030'})
     try:
         rates = [Decimal(str(rate)) for rate in state.customer_imposed_rates]
