@@ -63,6 +63,21 @@ class State(models.Model):
         help_text='Discount (0-1) on the return transfer of a round trip '
         '(Transfer.discount_amount)'
     )
+    name_plate_enabled = models.BooleanField(
+        default=False,
+        help_text='Customers may order a name plate (meet and greet sign) '
+        'for an airport pickup (Transfer.name_plate)'
+    )
+    name_plate_price = models.DecimalField(
+        **DECIMAL_10, default=Decimal('5.00'),
+        help_text='Price of a name plate, in name_plate_currency'
+    )
+    name_plate_currency = models.CharField(
+        max_length=3,
+        choices=enums.Currency.choices,
+        default=enums.Currency.EUR,
+        help_text='Offered only with a vehicle category of this currency'
+    )
 
     class Meta:
         ordering = ['name']
@@ -502,6 +517,15 @@ class Transfer(models.Model):
         help_text='Confirmed without an online payment (State.payment_enabled '
         'off), the fare is collected outside the app'
     )
+    name_plate = models.CharField(
+        max_length=100, blank=True,
+        help_text='Text of the name plate the driver holds at the pickup '
+        '(airport). Blank: no name plate'
+    )
+    name_plate_price = models.DecimalField(
+        **DECIMAL_10, default=ZERO,
+        help_text="Name plate fee, the state's name_plate_price when ordered"
+    )
     psp_data = models.JSONField(default=dict, encoder=DjangoJSONEncoder)
     access_nonce = models.CharField(
         max_length=32, blank=True,
@@ -553,12 +577,13 @@ class Transfer(models.Model):
     @property
     def price(self):
         """
-        Total of this transfer: customer_price + cancel_price -
-        discount_amount (None before a choice).
+        Total of this transfer: customer_price + cancel_price +
+        name_plate_price - discount_amount (None before a choice).
         """
         if self.customer_price is None:
             return None
-        return self.customer_price + self.cancel_price - self.discount_amount
+        extras = self.cancel_price + self.name_plate_price
+        return self.customer_price + extras - self.discount_amount
 
     @property
     def has_unconditional_refund(self):

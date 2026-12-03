@@ -48,7 +48,8 @@ PRICE_FIELDS = ['driver_price', 'driver_price_currency']
 DRIVER_EDITABLE_STATUSES = [Status.ACCEPTED, Status.STARTED]
 SELECTION_FIELDS = ['vehicle_category_id', 'vehicle_count', 'refund_option']
 IGNORED_CREATE_FIELDS = [
-    *DISTRICT_NAME_FIELDS, 'legs', *SELECTION_FIELDS, 'return_trip'
+    *DISTRICT_NAME_FIELDS, 'legs', *SELECTION_FIELDS, 'return_trip',
+    'name_plate'
 ]
 RETURN_COPIED_FIELDS = [
     'customer_id', 'operator_id', 'distance', 'duration', 'passenger_count',
@@ -474,6 +475,47 @@ async def set_vehicle_selection(transfer, category_id, vehicle_count, refund_opt
     transfer.customer_price = price * vehicle_count
     transfer.cancel_price = get_cancel_price(transfer, refund_option)
     transfer.currency = category.currency
+    check_name_plate_currency(transfer)
+
+
+def check_name_plate_currency(transfer):
+    """
+    A name plate is priced in the state's name_plate_currency, the chosen
+    vehicle's currency must match (ERR074).
+    """
+    if not transfer.name_plate or not transfer.currency:
+        return
+    same = transfer.currency == transfer.state.name_plate_currency
+    assert same, dumps({'code': 'ERR074'})
+
+
+def clean_name_plate(name_plate):
+    """Trimmed name plate text, 100 chars max (ERR030)."""
+    text = (name_plate or '').strip()
+    assert len(text) <= 100, dumps({'code': 'ERR030'})
+    return text
+
+
+def set_name_plate(transfer, name_plate):
+    """
+    The name plate text and, for a new one, the state's name_plate_price
+    (state off ERR073, ERR074). Changing the text of an ordered name plate
+    keeps its price (whatever the state's settings now). Blank removes it.
+    Whether the pickup is an airport is checked by the client. Needs
+    transfer.state.
+    """
+    text = clean_name_plate(name_plate)
+    ordered = bool(transfer.name_plate)
+    transfer.name_plate = text
+    if not text:
+        transfer.name_plate_price = ZERO
+        return
+    if ordered:
+        return
+    state = transfer.state if transfer.state_id else None
+    assert state and state.name_plate_enabled, dumps({'code': 'ERR073'})
+    transfer.name_plate_price = state.name_plate_price
+    check_name_plate_currency(transfer)
 
 
 async def prepare_new_transfer(transfer, data):
@@ -490,6 +532,8 @@ async def prepare_new_transfer(transfer, data):
     await set_districts(transfer, data)
     if data.return_trip:
         assert allows_round_trip(transfer), dumps({'code': 'ERR072'})
+    if data.name_plate:
+        set_name_plate(transfer, data.name_plate)
     if data.vehicle_category_id:
         await set_vehicle_selection(
             transfer, data.vehicle_category_id, data.vehicle_count,
@@ -634,6 +678,24 @@ async def notify_unassigned(user, transfer, driver_id):
     )
     args = (user.id, Action.TRANSFER_CANCELLED, [driver_id])
     await utils.broadcast(*args, transfer_id=str(transfer.id))
+
+
+def keep_name_plate(transfer):
+    """
+    After a district (state) change: the name plate is repriced by the new
+    state, dropped if it doesn't offer name plates or another currency.
+    """
+    if not transfer.name_plate:
+        return
+    state = transfer.state
+    offered = state.name_plate_enabled and (
+        not transfer.currency or transfer.currency == state.name_plate_currency
+    )
+    if offered:
+        transfer.name_plate_price = state.name_plate_price
+    else:
+        transfer.name_plate = ''
+        transfer.name_plate_price = ZERO
 
 
 def clear_vehicle_selection(transfer):
@@ -784,8 +846,8 @@ class Mutation:
             return await update_return_transfer(user, transfer, fields)
         return_transfer = await get_return_transfer(transfer)
         ignored = [
-            'id', 'legs', 'return_pickup_time', *DISTRICT_NAME_FIELDS,
-            *SELECTION_FIELDS
+            'id', 'legs', 'return_pickup_time', 'name_plate',
+            *DISTRICT_NAME_FIELDS, *SELECTION_FIELDS
         ]
         utils.set_attributes(transfer, data, ignored=ignored, set_nulls=False)
         if data.return_pickup_time:
@@ -800,17 +862,25 @@ class Mutation:
         legs_given = data.legs is not sb.UNSET and data.legs is not None
         if legs_given:
             check_legs(data.legs)
+        name_plate_price = transfer.name_plate_price
         if any(fields.get(key) for key in DISTRICT_NAME_FIELDS):
             await set_districts(transfer, data)
+            keep_name_plate(transfer)
         route_changed = any(fields.get(key) is not None for key in ROUTE_FIELDS)
         if route_changed or legs_given:
             clear_vehicle_selection(transfer)
+        name_plate_given = 'name_plate' in fields
+        if name_plate_given:
+            set_name_plate(transfer, fields['name_plate'])
         if data.vehicle_category_id:
             await set_vehicle_selection(
                 transfer, data.vehicle_category_id, data.vehicle_count,
                 data.refund_option
             )
-        if route_changed or legs_given or data.vehicle_category_id:
+        # The total changes with the name plate's price (not its text)
+        plate_repriced = transfer.name_plate_price != name_plate_price
+        changed = route_changed or legs_given or plate_repriced
+        if changed or data.vehicle_category_id:
             await psp.expire_payment_link(transfer)
         if return_transfer:
             check_return_time(transfer, return_transfer.pickup_time)
@@ -828,6 +898,28 @@ class Mutation:
             transfer=transfer,
             vehicle_options=vehicle_options
         )
+
+    @sb.mutation(description='CUSTOMER, OPERATOR, ADMIN, STAFF, GUEST')
+    @permission_required('CUSTOMER', 'OPERATOR', 'ADMIN', 'STAFF', 'GUEST')
+    async def update_name_plate(
+        root, info: Info,
+        data: inputs.UpdateNamePlate
+    ) -> outputs.Transfer:
+        """
+        Changes the text of a transfer's name plate until it starts
+        (PENDING, ACCEPTED; else ERR014), also after payment. The price is
+        not changed. No name plate (adding one is updateTransfer, PENDING)
+        or a blank text: ERR030.
+        """
+        user = info.context['user']
+        transfer = await get_transfer(user, data.id, CANCELLABLE_STATUSES)
+        assert transfer.name_plate, dumps({'code': 'ERR030'})
+        text = clean_name_plate(data.name_plate)
+        assert text, dumps({'code': 'ERR030'})
+        transfer.name_plate = text
+        await transfer.asave(update_fields=['name_plate', 'updated_at'])
+        activate(user.language)
+        return transfer
 
     @sb.mutation(description='CUSTOMER, OPERATOR, ADMIN, STAFF, GUEST')
     @permission_required('CUSTOMER', 'OPERATOR', 'ADMIN', 'STAFF', 'GUEST')

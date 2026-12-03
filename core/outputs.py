@@ -735,9 +735,12 @@ class Transfer:
     status: Optional[enums.TransferStatus]
     currency: Optional[enums.Currency]
     price: Optional[Decimal] = sbd.field(
-        only=['customer_price', 'cancel_price', 'discount_amount'],
-        description='Total of this transfer: customerPrice + cancelPrice - '
-        'discountAmount (a round trip is paid at once: plus its return '
+        only=[
+            'customer_price', 'cancel_price', 'name_plate_price',
+            'discount_amount'
+        ],
+        description='Total of this transfer: customerPrice + cancelPrice + '
+        'namePlatePrice - discountAmount (a round trip is paid at once: plus its return '
         "transfer's price)"
     )
     return_of_id: Optional[sb.ID] = sbd.field(
@@ -761,8 +764,10 @@ class Transfer:
     @sbd.field(
         only=[
             'return_of_id', 'customer_price', 'cancel_price',
-            'discount_amount', 'return_transfer__customer_price',
-            'return_transfer__cancel_price', 'return_transfer__discount_amount'
+            'name_plate_price', 'discount_amount',
+            'return_transfer__customer_price', 'return_transfer__cancel_price',
+            'return_transfer__name_plate_price',
+            'return_transfer__discount_amount'
         ],
         select_related=['return_transfer'],
         description='Price to show: null on a round trip\'s return transfer, '

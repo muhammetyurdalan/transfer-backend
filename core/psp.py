@@ -193,7 +193,8 @@ async def notify_transfer_accepted(
     A transfer became ACCEPTED (paid, or confirmed without payment):
     ADMIN/STAFF and its operator get body, the customer its own text; the
     TRANSFER_ACCEPTED event's rules pick the channels (transfer_accepted
-    email, with the return transfer of a round trip). Needs customer.
+    email, with the return transfer of a round trip). The TRANSFER_ACCEPTED
+    WebSocket event goes to them and the customer. Needs customer.
     """
     admin_ids = await utils.get_admin_ids()
     receiver_ids = list((admin_ids | {transfer.operator_id}) - {None})
@@ -224,7 +225,8 @@ async def notify_transfer_accepted(
         email_data=email_data,
         event=event
     )
-    args = (sender_id, Action.TRANSFER_ACCEPTED, receiver_ids)
+    customer_ids = [transfer.customer_id] if transfer.customer_id else []
+    args = (sender_id, Action.TRANSFER_ACCEPTED, receiver_ids + customer_ids)
     await utils.broadcast(*args, transfer_id=str(transfer.id))
     if return_transfer:
         await utils.broadcast(*args, transfer_id=str(return_transfer.id))

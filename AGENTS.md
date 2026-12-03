@@ -48,7 +48,7 @@ Kayıt e-posta doğrulamalı (`getCode` → `validateCode`) iki mutation'la yap�
 
 ```
 (misafir) quoteTransfer ──► aynı vehicleOptions + state, hiçbir şey kaydedilmez (§4.1.1)
-createTransfer(vehicleCategoryId?, vehicleCount?, refundOption?, returnTrip?) ──► PENDING + vehicleOptions (uygun kategoriler, her biri fiyatlı); seçim verilirse fiyatıyla kaydedilir, link açılmaz; returnTrip ile dönüş transferi de açılır (§4.0.2)
+createTransfer(vehicleCategoryId?, vehicleCount?, refundOption?, returnTrip?, namePlate?) ──► PENDING + vehicleOptions (uygun kategoriler, her biri fiyatlı); seçim verilirse fiyatıyla kaydedilir, link açılmaz; returnTrip ile dönüş transferi de açılır (§4.0.2); namePlate ile karşılama tabelası (§4.0.3)
    │ (updateTransfer: rota/ihtiyaç değişirse seçim sıfırlanır, link expire edilir; vehicleCategoryId verilirse yeni seçim yazılır)
 payTransfer(vehicleCategoryId, vehicleCount?, refundOption?) ──► yolcu boşsa müşteriden (yine boşsa ERR058/ERR057), kategori + araç sayısı + customer_price (birim × sayı) + cancel_price (koşulsuz iadede) yazılır, /createPaymentLink (price = toplam)
    │ (araç içinde ödeme: confirmTransfer ──► doğrudan ACCEPTED + isOfflinePayment, her bölgede; state'te ödeme kapalıysa payTransfer ERR060, §4.3.2)
@@ -71,7 +71,7 @@ cancelTransfer(id, cancellationReasonId | cancellationReasonText) (PENDING/ACCEP
 - `updateTransfer` bu isimlerden birini alırsa yeniden hesaplanır, verilmeyen taraf mevcut district'ini korur.
 - Aynı isimde birden fazla district varsa (ör. "Merkez") ilk eşleşen (alfabetik) alınır. Şehir adı alınmadığı için ayırt edilemez.
 - **City** (`schemas/city.py`) ve **District** (`schemas/district.py`): `city`/`cities`, `district`/`districts` token'sız çalışır (public). Pasif district'leri sadece ADMIN/STAFF görür. `districts` filtresinde `stateId` var. `create`/`update`/`delete` ADMIN, STAFF. Şehir silmek district'lerini de siler. Transferde kullanılan district/şehir silinemez (`ERR041`/`ERR040`), district pasifleştirilmeli. Public sorgular `state`'i açtığı için `State.psp` ve `driverBufferMinutes` sadece ADMIN/STAFF/OPERATOR'e görünür.
-- **State** (`schemas/state.py`): `state`/`states` (ADMIN, STAFF, OPERATOR), `createState`/`updateState`/`deleteState` (ADMIN, STAFF). `allowMultipleVehicles` çoklu araç seçimini açar (§4.1), `roundTripEnabled` gidiş-dönüşü açar, `roundTripDiscountRate` (0–1) indirimi (§4.0.2), `allowUnconditionalRefund` + `cancelPriceRate` (0–1) koşulsuz iadeyi (§4.3.0) açar; açıkken oran 0'dan büyük olmalı (`ERR030`). `paymentEnabled` (varsayılan true) online ödemeyi açıp kapatır (§4.3.2). Bunlar public (müşteri `transfer.state` üzerinden okur). `code` büyük/küçük harf duyarsız benzersiz (`ERR038`). `customerImposedHours` artan pozitif saatler, `customerImposedRates` aynı uzunlukta 0–1 arası oranlar (`ERR030`), oranlar string olarak saklanır. Silme şehir ve district'leri de siler, transfer bağlıysa `ERR037`.
+- **State** (`schemas/state.py`): `state`/`states` (ADMIN, STAFF, OPERATOR), `createState`/`updateState`/`deleteState` (ADMIN, STAFF). `allowMultipleVehicles` çoklu araç seçimini açar (§4.1), `roundTripEnabled` gidiş-dönüşü açar, `roundTripDiscountRate` (0–1) indirimi (§4.0.2), `allowUnconditionalRefund` + `cancelPriceRate` (0–1) koşulsuz iadeyi (§4.3.0) açar; açıkken oran 0'dan büyük olmalı (`ERR030`). `paymentEnabled` (varsayılan true) online ödemeyi açıp kapatır (§4.3.2). `namePlateEnabled` (varsayılan false), `namePlatePrice` (≥ 0, varsayılan 5.00, negatif `ERR030`), `namePlateCurrency` (varsayılan EUR) karşılama tabelasını açar (§4.0.3). **Yeni ayar kalıbı:** bir özellik `*_enabled`/`allow_*` bayrağıyla açılıyor ve açıkken ek değer (oran, fiyat, para birimi) istiyorsa bayrak + değer alanları State'e varsayılanlı eklenir, `CreateState`/`UpdateState`'te opsiyoneldir, `check_state` değeri bayraktan bağımsız geçerli tutar (kapalıyken de saklanır); frontend bunları `SwitchSection` ile sadece bayrak açıkken gösterir ve gönderir (frontend_structure.md §5.5). Bunlar public (müşteri `transfer.state` üzerinden okur). `code` büyük/küçük harf duyarsız benzersiz (`ERR038`). `customerImposedHours` artan pozitif saatler, `customerImposedRates` aynı uzunlukta 0–1 arası oranlar (`ERR030`), oranlar string olarak saklanır. Silme şehir ve district'leri de siler, transfer bağlıysa `ERR037`.
 
 ### 4.0.1 Ara duraklar (`Leg`)
 - `createTransfer` opsiyonel `legs` listesi alır (`CreateLeg`: başlangıç/bitiş konum, adres ve zaman, `order`, `route`). Gelirse transferle birlikte kaydedilir, `Transfer.legs` olarak `order` sırasıyla döner.
@@ -90,6 +90,17 @@ cancelTransfer(id, cancellationReasonId | cancellationReasonText) (PENDING/ACCEP
 - Diğer her şey (sürücü atama, durum, mesajlaşma, hatırlatma maili, değerlendirme) iki transferde ayrı çalışır. `check_transfers_expiring` gidişle dönüşü birlikte `EXPIRED` yapar.
 - Çıktı: `Transfer.returnOf`/`returnOfId` (dönüşte gidiş), `returnTransfer` (gidişte dönüş), `discountAmount`, `displayPrice` (gösterilecek fiyat: dönüşte `null`, gidiş-dönüşün gidişinde gidiş + dönüş `price`, diğerlerinde `price`; `return_transfer` select_related ile tek sorgu); filtre `isReturn`, `hasReturn`.
 - Misafir: dönüşün de kendi `access_nonce`'u (booking linki) var; misafir oturumu iki transferi birlikte kapsar (`user.guest_transfer_ids`), `GUEST_OPEN_BOOKINGS` sadece gidişleri sayar, `claimTransfer` ikisini birlikte alır.
+
+### 4.0.3 Karşılama tabelası (`Transfer.name_plate`)
+- **Açma/kapama:** `State.name_plate_enabled` + `name_plate_price` + `name_plate_currency` (§4.0, ADMIN/STAFF `createState`/`updateState`, public; frontend `quoteTransfer.state`/`transfer.state`'ten okur). Kapatmak verilmiş tabelalara dokunmaz.
+- **Havalimanı kontrolü sadece istemcide:** frontend alanı alış noktası Google Places'te `airport` türündeyse gösterir. Backend alış noktasını kontrol etmez (kullanıcı kararı, şimdilik).
+- `createTransfer`/`createGuestTransfer` opsiyonel `namePlate` (tabela metni, trim, ≤100 `ERR030`) alır: state'te kapalıysa (veya state yoksa) `ERR073`, hiçbir şey oluşmaz. Doluysa metin ve **o anki** `State.name_plate_price` `Transfer.name_plate_price`'a yazılır (state fiyatı sonradan değişse de transferinki değişmez). Boş/verilmezse `name_plate = ''`, `name_plate_price = 0.00`.
+- **Para birimi:** tabela state'in `name_plate_currency`'sinde fiyatlanır, araç kategorisinin `currency`'si aynı olmalı (`ERR074`; seçim oluşturmada, `updateTransfer`'da veya `payTransfer`/`confirmTransfer`'da yapılınca kontrol edilir). Kur dönüşümü yok; frontend önizlemede seçili aracın para birimi farklıysa tabela ücretini eklemez ve uyarır.
+- **Fiyat:** `Transfer.price` = `customer_price + cancel_price + name_plate_price − discount_amount`. Güvence (`cancel_price`) ve gidiş-dönüş indirimi sadece araç fiyatından hesaplanır. Araç sayısından bağımsız, transfer başına tek ücret. `VehicleOption.price`/`totalPrice` tabelayı içermez. Ödeme linki, mail fiyatı, `displayPrice`, iadeler toplamı kullandığı için tabela ücreti otomatik dahildir.
+- `updateTransfer(namePlate)` (sadece PENDING, gidişte): tabelası yoksa yeni tabela state'in güncel fiyatıyla yazılır (`ERR073`/`ERR074`); varsa sadece metin değişir, **kayıtlı fiyat korunur** (state sonradan kapatılsa/fiyat değişse de); `""` kaldırır (ücret 0). Ödeme linki sadece tabela ücreti değişince expire edilir.
+- **`updateNamePlate(data: UpdateNamePlate{id, namePlate})`** (CUSTOMER, OPERATOR, ADMIN, STAFF, GUEST): tabelası olan transferin metnini transfer başlayana kadar değiştirir (`PENDING`/`ACCEPTED`, yani ödemeden sonra da; diğerleri `ERR014`). Fiyat, ödeme linki ve ödeme etkilenmez. Tabelası yoksa (eklemek `updateTransfer`'la, PENDING) veya metin boş/100'den uzunsa `ERR030`. Bildirim/olay gönderilmez. Dönüş `Transfer`. District değişip state değişirse tabela yeni state'in fiyatıyla yeniden fiyatlanır, yeni state tabela sunmuyorsa (kapalı veya farklı para birimi) düşürülür.
+- **Gidiş-dönüş:** tabela sadece gidişte. Dönüş tabelayı kopyalamaz (`RETURN_COPIED_FIELDS`'ta yok), dönüşte `namePlate` `ERR071` (dönüşün alışı havalimanı olsa da).
+- Görünürlük: `namePlate`/`namePlatePrice` transferi görebilen herkese (sürücü tabelayı tutar). Mail verisinde `transfer.name_plate` (şablonlar mikroserviste, henüz göstermiyor).
 
 ### 4.1 Araç kategorisi ve fiyat
 - `VehicleCategory`: `max_passengers`, `max_luggage`, `child_seat_capacity`, `is_wheelchair_accessible`, `base_fare`, `per_km_price`, `per_minute_price`, `minimum_fare`, `currency`, `order`, `is_active`. `name`/`description` çok dilli (`name_en`, `name_tr`, `name_de`, `name_ru`; boş olan dil `en`'e düşer).
@@ -148,7 +159,7 @@ cancelTransfer(id, cancellationReasonId | cancellationReasonText) (PENDING/ACCEP
 - **İptal cezası (standart iade):** state'in `customerImposedHours`/`customerImposedRates` basamakları (`psp.get_penalty_rate`). Sadece müşterinin iptalinde uygulanır, OPERATOR/ADMIN/STAFF iptali tam iade.
 
 #### 4.3.0 Fiyat alanları ve koşulsuz iade (iptal güvencesi)
-- `Transfer.customer_price` (eski `price`, migration `0019` yeniden adlandırdı): araç fiyatı. `Transfer.cancel_price` (varsayılan 0.00): güvence ücreti. `Transfer.discount_amount`: gidiş-dönüş indirimi (§4.0.2). `Transfer.price` **property**: `customer_price + cancel_price − discount_amount` (seçim yoksa `None`); GraphQL'de `price` toplamdır, `customerPrice`/`cancelPrice` ayrı döner. Ödeme linki, `psp_data.order_amount` ve mail `price`'ı toplamdır; mikroservise giden `transfer` payload'ına `price` elle eklenir (`get_dict` property'yi görmez).
+- `Transfer.customer_price` (eski `price`, migration `0019` yeniden adlandırdı): araç fiyatı. `Transfer.cancel_price` (varsayılan 0.00): güvence ücreti. `Transfer.discount_amount`: gidiş-dönüş indirimi (§4.0.2). `Transfer.price` **property**: `customer_price + cancel_price + name_plate_price − discount_amount` (seçim yoksa `None`, §4.0.3); GraphQL'de `price` toplamdır, `customerPrice`/`cancelPrice` ayrı döner. Ödeme linki, `psp_data.order_amount` ve mail `price`'ı toplamdır; mikroservise giden `transfer` payload'ına `price` elle eklenir (`get_dict` property'yi görmez).
 - `payTransfer(refundOption?)` (`RefundOption`: `STANDARD` varsayılan, `UNCONDITIONAL`): `UNCONDITIONAL`'da state `allow_unconditional_refund` kapalıysa `ERR055`, açıksa `cancel_price = customer_price × cancel_price_rate` (kuruşa `ROUND_HALF_UP`, `get_cancel_price`). Tekrar `STANDARD` ile ödeme `cancel_price`'ı 0 yapar. Transferde ayrı bir bayrak yok: `cancel_price > 0` (`has_unconditional_refund`) koşulsuz iade demektir.
 - İptal iadesi (`psp.refund_cancelled_transfer`): OPERATOR/ADMIN/STAFF iptali her zaman hepsini (güvence ücreti dahil) iade eder. Müşteri iptalinde güvence varsa saat fark etmeksizin `customer_price` iade edilir, `cancel_price` tutulur; yoksa standart ceza basamakları.
 
@@ -169,7 +180,7 @@ cancelTransfer(id, cancellationReasonId | cancellationReasonText) (PENDING/ACCEP
 
 ### 4.3.2 Ödemeyi kapatma (`State.payment_enabled`)
 - ADMIN/STAFF `updateState(paymentEnabled: false)` ile bölgede online ödemeyi kapatır. Kapalıyken `payTransfer` ve `tipDriver` `ERR060`, koşulsuz iade seçilemez (`get_cancel_price` `ERR055`; create/update/confirm hepsinde).
-- **`confirmTransfer(data: ConfirmTransfer)`** (CUSTOMER, OPERATOR, ADMIN, STAFF; `PayTransfer` ile aynı alanlar): araç içinde ödeme; state'te online ödeme açık da olsa kapalı da olsa kullanılabilir. `UNCONDITIONAL` iade `ERR055` (güvence online ödemenin parçası). `payTransfer`'ın kontrolleri ve araç seçimi, açık ödeme linki expire edilir, koşullu update ile `PENDING → ACCEPTED` + `Transfer.is_offline_payment = true` (eski linkin ödemesi araya girdiyse `ERR014`). Bildirim ödenmiş transferdeki gibi (`psp.notify_transfer_accepted`: ADMIN/STAFF + operatör bildirimi ve `transfer_accepted` maili, müşteriye mail, `TRANSFER_ACCEPTED`), metni "confirmed without payment". PAYMENT transaction oluşmaz, ücret sistem dışında alınır.
+- **`confirmTransfer(data: ConfirmTransfer)`** (CUSTOMER, OPERATOR, ADMIN, STAFF; `PayTransfer` ile aynı alanlar): araç içinde ödeme; state'te online ödeme açık da olsa kapalı da olsa kullanılabilir. `UNCONDITIONAL` iade `ERR055` (güvence online ödemenin parçası). `payTransfer`'ın kontrolleri ve araç seçimi, açık ödeme linki expire edilir, koşullu update ile `PENDING → ACCEPTED` + `Transfer.is_offline_payment = true` (eski linkin ödemesi araya girdiyse `ERR014`). Bildirim ödenmiş transferdeki gibi (`psp.notify_transfer_accepted`: ADMIN/STAFF + operatör bildirimi ve `transfer_accepted` maili, müşteriye mail, `TRANSFER_ACCEPTED` WebSocket olayı ADMIN/STAFF, operatör ve müşteriye; frontend müşteride onay modalını açar), metni "confirmed without payment". PAYMENT transaction oluşmaz, ücret sistem dışında alınır.
 - `isOfflinePayment` transferi iptal etmek iade çağırmaz (`refund_cancelled_transfer` PAYMENT yoksa bir şey yapmaz), müşteri iptal cezası uygulanamaz.
 - Anahtar kapatılınca açık ödeme linklerine dokunulmaz: kendi süresinde kapanır, ödenirse webhook normal işler. `refundTransaction`/`retryRefund` kapalı bölgede de çalışır (eski ödemeler).
 
@@ -240,7 +251,7 @@ cancelTransfer(id, cancellationReasonId | cancellationReasonText) (PENDING/ACCEP
 
 ## 5. Hata kodları
 
-`errors.txt` tek kaynak. Sıradaki kod **ERR073**.
+`errors.txt` tek kaynak. Sıradaki kod **ERR075**.
 
 | Aralık | Alan |
 |---|---|
@@ -258,6 +269,7 @@ cancelTransfer(id, cancellationReasonId | cancellationReasonText) (PENDING/ACCEP
 | ERR066–ERR068 | Bildirim tercihleri (ERR066: zorunlu kanal kapatılamaz, ERR067: kanal bu olay/rol için kullanılamaz, ERR068: Telegram bağlı değil) |
 | ERR069 | Değerlendirme süresi (`RATING_DAYS`) doldu |
 | ERR070–ERR072 | Gidiş-dönüş (ERR070: dönüşün alışı gidişin bitişinden önce, ERR071: bu işlem dönüş transferinde yapılamaz, gidişle yapılır, ERR072: state'te gidiş-dönüş kapalı) |
+| ERR073–ERR074 | Karşılama tabelası (ERR073: state'te tabela kapalı, ERR074: araç kategorisinin para birimi tabelanınkinden farklı) |
 | ERR050–ERR054 | İptal sebebi (ERR050: reason bulunamadı/pasif, ERR051: iptal sebebi zorunlu, ERR052: sebep bu iptale uygun değil, ERR053: kod zaten var, ERR054: sebep kullanımda) |
 
 ## 6. Proje kararları (§15)
